@@ -46,8 +46,10 @@ export interface SessionControlConfig {
   endpoint?: string | undefined
   /** Cap on how long an ordinary request waits for an in-flight verb. */
   pendingOpAwaitMs: number
-  /** Per-attempt control-request timeout in milliseconds. */
+  /** Total control budget, including connection resolution and any resume retry. */
   controlTimeoutMs: number
+  /** Continue with ordinary model requests after an unconfirmed cache mutation. */
+  continueWithoutHint?: boolean
   /** Retries of explicit transient HTTP rejections for resume only. */
   retries: number
 }
@@ -112,6 +114,7 @@ export const Config = z.object({
       endpoint: z.string(),
       pendingOpAwaitMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_PENDING_OP_AWAIT_MS),
       controlTimeoutMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_CONTROL_TIMEOUT_MS),
+      continueWithoutHint: z.boolean().default(true),
       retries: z.number().step(1).min(0).max(10).default(DEFAULT_CONTROL_RETRIES),
     }),
   }),

@@ -69,6 +69,31 @@ describe('Chat request fidelity and host contracts', () => {
 })
 
 describe('SSE completion, errors and cancellation', () => {
+  it('finishes a reply with null optional fields', async () => {
+    response(event({ choices: [{ delta: { content: 'ok' } }] }) +
+      event({ error: null, choices: [{ delta: { tool_calls: null, reasoning_content: null, reasoning: null }, finish_reason: 'stop' }] }) +
+      'data: [DONE]\n\n')
+    const chunks = await collect(adapter())
+    expect(chunks).toContainEqual({ type: 'block-end', index: 0, block: { type: 'text', text: 'ok' } })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+  it('keeps explicit SSE error frames as failures even when error is null', async () => {
+    response('event: error\n' + event({ error: null }))
+    await expect(collect(adapter())).rejects.toMatchObject({ code: 'SERVER' })
+  })
+  it('uses a separate budget for advisory prefetch before starting the model watchdog', async () => {
+    const bridge = new LifecycleBridge({ client: { send: () => new Promise(() => {}) } as never, pendingOpAwaitMs: 120 })
+    const sessionId = 'seeded' as never
+    bridge.onSessionCreated({ id: sessionId, header: {}, surface: { nodes: [0] } } as never)
+    response()
+    try {
+      const a = adapter({ bridge, options: () => ({ ...connection(), streamIdleTimeoutMs: 60 }) })
+      const chunks = await collect(a, { ...options, sessionId })
+      expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+      expect(fetch).toHaveBeenCalledTimes(1)
+    } finally { bridge.dispose() }
+  })
   it('preserves the non-retryable control barrier code instead of wrapping it as transport failure', async () => {
     const bridge = new LifecycleBridge({ client: { send: async () => ({ status: 'unknown' }) } as never, pendingOpAwaitMs: 10 })
     bridge.noteOrdinaryRequest('s' as never, 'm')
@@ -103,7 +128,7 @@ describe('SSE completion, errors and cancellation', () => {
   })
   it('assembles delayed tool names and parallel fragmented arguments for the real BlockAssembler', async () => {
     response(event({ choices: [{ delta: { tool_calls: [{ index: 0 }, { index: 1, id: 'second', function: { name: 'write', arguments: '{' } }] } }] }) +
-      event({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'first', function: { name: 're', arguments: '{"p":' } }, { index: 1, function: { arguments: '"x":2}' } }] } }] }) +
+      event({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'first', function: { name: 're', arguments: '{"p":' } }, { index: 1, id: null, function: { name: null, arguments: '"x":2}' } }] } }] }) +
       event({ choices: [{ delta: { tool_calls: [{ index: 0, function: { name: 'ad', arguments: '1}' } }] }, finish_reason: 'tool_calls' }] }) + 'data: [DONE]\n\n')
     const assembler = new BlockAssembler()
     for (const chunk of await collect(adapter())) assembler.push(chunk)

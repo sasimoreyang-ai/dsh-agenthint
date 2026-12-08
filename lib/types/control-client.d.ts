@@ -31,7 +31,7 @@ export interface SessionControlClientOptions {
     warn?: ControlWarnSink;
     trace?: HintTrace;
 }
-export declare const DEFAULT_CONTROL_TIMEOUT_MS = 5000;
+export declare const DEFAULT_CONTROL_TIMEOUT_MS = 60000;
 export declare const DEFAULT_CONTROL_RETRIES = 1;
 export declare class SessionControlClient {
     private readonly options;

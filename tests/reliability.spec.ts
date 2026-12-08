@@ -39,6 +39,19 @@ describe('control cancellation and outcome classification', () => {
       .toEqual({ status: 'failed', retryable: false })
     expect(fetch).not.toHaveBeenCalled()
   })
+  it('uses the same deadline for resolution and the HTTP response', async () => {
+    let deadline: AbortSignal | undefined
+    const timeout = AbortSignal.timeout
+    const makeTimeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => deadline = timeout(ms))
+    const fetch = vi.fn(async (_url, init) => {
+      expect(init.signal).toBe(deadline)
+      return new Response('{}')
+    })
+    vi.stubGlobal('fetch', fetch)
+    expect(await client().send('compact', 's')).toEqual(accepted)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(makeTimeout).toHaveBeenCalledTimes(1)
+  })
   it('cancels a resume retry during backoff', async () => {
     const fetch = vi.fn(async () => new Response('{}', { status: 503 })), abort = new AbortController()
     vi.stubGlobal('fetch', fetch)
@@ -77,6 +90,41 @@ describe('control cancellation and outcome classification', () => {
 })
 
 describe('session mutation exclusion', () => {
+  it('reserves an ordinary stream atomically when compact is appended in the same turn', async () => {
+    const send = vi.fn().mockResolvedValue(accepted)
+    const bridge = new LifecycleBridge({ client: { send } as unknown as SessionControlClient, pendingOpAwaitMs: 500 })
+    bridge.noteOrdinaryRequest(sid, 'm')
+    const request = bridge.beginOrdinary(sid, 'm')
+    bridge.onSessionEvent(session(), compact)
+    const release = await request
+    expect(send).not.toHaveBeenCalled()
+    release()
+    await bridge.awaitPendingOp(sid)
+    expect(send).toHaveBeenCalledTimes(1)
+    bridge.dispose()
+  })
+  it('keeps the old cache isolated when a timed-out compact responds later', async () => {
+    const lateResponse = deferred<Response>()
+    const fetch = vi.fn(() => lateResponse.promise)
+    vi.stubGlobal('fetch', fetch)
+    const bridge = new LifecycleBridge({
+      client: client({ timeoutMs: 20 }), pendingOpAwaitMs: 500, continueWithoutHint: true,
+    })
+    try {
+      bridge.noteOrdinaryRequest(sid, 'm')
+      bridge.onSessionEvent(session(), compact)
+      const release = await bridge.beginOrdinary(sid, 'm')
+      expect(bridge.shouldOmitHint(sid)).toBe(true)
+      lateResponse.resolve(new Response('{}'))
+      await tick()
+      release()
+      bridge.onSessionEvent(session(), compact)
+      const releaseNext = await bridge.beginOrdinary(sid, 'm')
+      expect(bridge.shouldOmitHint(sid)).toBe(true)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      releaseNext()
+    } finally { bridge.dispose() }
+  })
   it('waits for controls appended while the barrier is already waiting', async () => {
     const first = deferred<ControlResult>(), second = deferred<ControlResult>()
     const send = vi.fn().mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise)

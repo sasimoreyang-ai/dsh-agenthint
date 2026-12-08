@@ -3,8 +3,8 @@
  * implementation for the DeepSeek Messages adapter that injects the
  * `agent_hint` field into ordinary requests of the `deepseek-agent-hint`
  * route. The registered adapter holds a full-stream mutation exclusion lease.
- * Standalone extension callers get a bounded preparation barrier; pending or
- * unknown mutations block, while resume prefetch remains advisory.
+ * Standalone extension callers get a bounded preparation barrier. Quarantined
+ * cache identities are omitted when the bridge permits unhinted requests.
  * `noteOrdinaryRequest` rides the extension `accept` transaction, so only a
  * request the endpoint actually accepted advances the `start` bookkeeping.
  *

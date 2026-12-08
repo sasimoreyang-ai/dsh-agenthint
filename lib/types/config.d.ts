@@ -38,8 +38,10 @@ export interface SessionControlConfig {
     endpoint?: string | undefined;
     /** Cap on how long an ordinary request waits for an in-flight verb. */
     pendingOpAwaitMs: number;
-    /** Per-attempt control-request timeout in milliseconds. */
+    /** Total control budget, including connection resolution and any resume retry. */
     controlTimeoutMs: number;
+    /** Continue with ordinary model requests after an unconfirmed cache mutation. */
+    continueWithoutHint?: boolean;
     /** Retries of explicit transient HTTP rejections for resume only. */
     retries: number;
 }
@@ -100,6 +102,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             endpoint: z<string, string, "plain">;
             pendingOpAwaitMs: z<number, number, "defined">;
             controlTimeoutMs: z<number, number, "defined">;
+            continueWithoutHint: z<boolean, boolean, "defined">;
             retries: z<number, number, "defined">;
         }>>, Schemastery.ObjectT<NoInfer<{
             enabled: z<boolean, boolean, "defined">;
@@ -107,6 +110,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             endpoint: z<string, string, "plain">;
             pendingOpAwaitMs: z<number, number, "defined">;
             controlTimeoutMs: z<number, number, "defined">;
+            continueWithoutHint: z<boolean, boolean, "defined">;
             retries: z<number, number, "defined">;
         }>>, "plain">;
     }>>, Schemastery.ObjectT<NoInfer<{
@@ -131,6 +135,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             endpoint: z<string, string, "plain">;
             pendingOpAwaitMs: z<number, number, "defined">;
             controlTimeoutMs: z<number, number, "defined">;
+            continueWithoutHint: z<boolean, boolean, "defined">;
             retries: z<number, number, "defined">;
         }>>, Schemastery.ObjectT<NoInfer<{
             enabled: z<boolean, boolean, "defined">;
@@ -138,6 +143,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             endpoint: z<string, string, "plain">;
             pendingOpAwaitMs: z<number, number, "defined">;
             controlTimeoutMs: z<number, number, "defined">;
+            continueWithoutHint: z<boolean, boolean, "defined">;
             retries: z<number, number, "defined">;
         }>>, "plain">;
     }>>, "plain">;
@@ -186,6 +192,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             endpoint: z<string, string, "plain">;
             pendingOpAwaitMs: z<number, number, "defined">;
             controlTimeoutMs: z<number, number, "defined">;
+            continueWithoutHint: z<boolean, boolean, "defined">;
             retries: z<number, number, "defined">;
         }>>, Schemastery.ObjectT<NoInfer<{
             enabled: z<boolean, boolean, "defined">;
@@ -193,6 +200,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             endpoint: z<string, string, "plain">;
             pendingOpAwaitMs: z<number, number, "defined">;
             controlTimeoutMs: z<number, number, "defined">;
+            continueWithoutHint: z<boolean, boolean, "defined">;
             retries: z<number, number, "defined">;
         }>>, "plain">;
     }>>, Schemastery.ObjectT<NoInfer<{
@@ -217,6 +225,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             endpoint: z<string, string, "plain">;
             pendingOpAwaitMs: z<number, number, "defined">;
             controlTimeoutMs: z<number, number, "defined">;
+            continueWithoutHint: z<boolean, boolean, "defined">;
             retries: z<number, number, "defined">;
         }>>, Schemastery.ObjectT<NoInfer<{
             enabled: z<boolean, boolean, "defined">;
@@ -224,6 +233,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             endpoint: z<string, string, "plain">;
             pendingOpAwaitMs: z<number, number, "defined">;
             controlTimeoutMs: z<number, number, "defined">;
+            continueWithoutHint: z<boolean, boolean, "defined">;
             retries: z<number, number, "defined">;
         }>>, "plain">;
     }>>, "plain">;

@@ -10,11 +10,13 @@ export interface BridgeWarnSink {
 export interface LifecycleBridgeOptions {
     client: SessionControlClient;
     pendingOpAwaitMs: number;
+    /** Let the registered transport use full history without the quarantined cache identity. */
+    continueWithoutHint?: boolean;
     /** How long a disposed-but-unsafe session stays quarantined before its state is dropped. */
     quarantineTtlMs?: number;
     warn?: BridgeWarnSink;
 }
-export declare const DEFAULT_PENDING_OP_AWAIT_MS = 2000;
+export declare const DEFAULT_PENDING_OP_AWAIT_MS = 65000;
 export declare const DEFAULT_QUARANTINE_TTL_MS: number;
 /** @deprecated Retained for API compatibility. Session lineage is no longer inferred by time. */
 export declare const COMPACTION_LINEAGE_WINDOW_MS = 60000;
@@ -36,10 +38,14 @@ export declare class LifecycleBridge {
         firstOrdinarySent: boolean;
         parentSessionId: SessionId | undefined;
     };
+    shouldOmitHint(sessionId: SessionId | undefined): boolean;
     /** Prefetch is advisory. Pending/unknown mutations must not race new inference. */
     awaitPendingOp(sessionId: SessionId | undefined, signal?: AbortSignal): Promise<void>;
+    /** The final state check and reservation run in the same turn of the event loop. */
+    private waitForControls;
     /** Hold mutations until the actual model stream finishes, errors or is cancelled. */
     beginOrdinary(sessionId: SessionId | undefined, model: string, signal?: AbortSignal): Promise<() => void>;
+    private reserveStream;
     noteOrdinaryRequest(sessionId: SessionId | undefined, model: string): void;
     onSessionCreated(session: Session): void;
     ensureResume(sessionId: SessionId | undefined, model: string): void;
@@ -58,4 +64,5 @@ export declare class LifecycleBridge {
     private maybePauseIfIdle;
     private state;
     private track;
+    private quarantine;
 }

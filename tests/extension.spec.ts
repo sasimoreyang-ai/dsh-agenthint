@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { SESSION_FORMAT_VERSION, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { Session } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type {
   DeepSeekLlmApiExtensionRequest,
   PreparedDeepSeekLlmApiExtensions,
@@ -70,6 +70,31 @@ function makeBridge(gate?: Promise<void>, pendingOpAwaitMs = 50): { bridge: Life
 }
 
 describe('agentHintPrepareExtensions', () => {
+  it('preserves other Messages extensions while omitting a quarantined cache identity across reopen', async () => {
+    const bridge = new LifecycleBridge({
+      client: { send: async () => ({ status: 'unknown' }) } as unknown as SessionControlClient,
+      pendingOpAwaitMs: 50,
+      continueWithoutHint: true,
+    })
+    const session = sessionOf()
+    bridge.noteOrdinaryRequest(SID, 'model-a')
+    bridge.onSessionEvent(session, { type: 'compaction/end', data: {} } as SessionEvent)
+    await bridge.awaitPendingOp(SID)
+    bridge.onSessionDisposed(session)
+    bridge.onSessionCreated(session)
+    const prepare = agentHintPrepareExtensions({
+      bridge,
+      chained: async () => ({
+        fields: { agent_hint: { session_id: String(SID) }, agent_hint_test_field: { value: 'chained' } },
+        accept: async () => {},
+      }),
+    })
+    try {
+      const prepared = await prepare(request())
+      expect(prepared.fields).toEqual({ agent_hint_test_field: { value: 'chained' } })
+      await prepared.accept()
+    } finally { bridge.dispose() }
+  })
   it('injects start on the first ordinary request of a fresh session and notes it only on accept', async () => {
     const { bridge } = makeBridge()
     bridge.onSessionCreated(sessionOf())

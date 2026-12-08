@@ -44,13 +44,26 @@ describe('Chat provider usage integrity', () => {
   })
   it.each([
     { prompt_tokens: 100, completion_tokens: 8, total_tokens: 1 },
+    { prompt_tokens: 100, completion_tokens: 8, total_tokens: -1 },
     { prompt_tokens: 100, completion_tokens: 8, completion_tokens_details: { reasoning_tokens: 9 } },
     { prompt_tokens: 100, completion_tokens: 8, prompt_tokens_details: { cached_tokens: 101 } },
+    { prompt_tokens: 100, completion_tokens: 8, completion_tokens_details: { reasoning_tokens: -1 } },
+  ])('omits unusable optional counters and finishes the answer: %j', async sample => {
+    const chunks = await collect([sample])
+    expect(chunks).toContainEqual({ type: 'usage', usage: { inputTokens: 100, outputTokens: 8 } })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+  })
+  it.each([
     { prompt_tokens: -1, completion_tokens: 8 },
     { prompt_tokens: '100', completion_tokens: 8 },
     { prompt_tokens: 1.5, completion_tokens: 8 },
     { prompt_tokens: 100, completion_tokens_details: { reasoning_tokens: -1 } },
-  ])('rejects invalid or contradictory counters: %j', async sample => {
-    await expect(collect([sample])).rejects.toMatchObject({ code: 'MALFORMED_RESPONSE' })
+    'bad envelope',
+  ])('keeps the prior measurement when a later sample lacks valid totals: %j', async sample => {
+    const chunks = await collect([{ prompt_tokens: 100, completion_tokens: 8 }, sample])
+    expect(chunks.filter(chunk => chunk.type === 'usage')).toEqual([
+      { type: 'usage', usage: { inputTokens: 100, outputTokens: 8 } },
+    ])
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
   })
 })

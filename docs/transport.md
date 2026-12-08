@@ -24,7 +24,7 @@ Chat声明文本能力。未由宿主转换的原生图片/文件与未知内容
 
 DSH 首 token 是宿主收到有效 text/reasoning/tool 增量的时间，不等于精确 HTTP TTFT。身份元数据不足、宿主屏障、调度和解析仍会带来差异；算法性能评测应独立记录 HTTP 首有效增量与 E2E，不能把本地时序测试当成真实收益。详见[rc.7说明](stream-contract-20261031.md)。
 
-usage 区分未缓存输入与缓存读入。`prompt_tokens` 与 `completion_tokens` 必须都存在且为非负安全整数才发布完整 TokenUsage；空对象、缺失或 null 计数不补零，也不覆盖此前完整样本。未提供完整样本时正常回答仍可结束，但不输出 usage chunk。显式的零是合法测量值。已提供的无效计数拒绝；cached 不能大于 prompt，reasoning 不能大于 completion，若 total 提供则必须等于 prompt+completion（Chat 口径，reasoning 属于 completion）。这些校验不推测后端没有测量的值。
+usage 区分未缓存输入与缓存读入。`prompt_tokens` 与 `completion_tokens` 同时为非负安全整数时才记录该样本。缺失或无效的样本保留已有有效计量。可选计数各自校验，缓存读入不得大于输入，推理计数不得大于输出，总数应等于输入和输出之和。无效的可选计数省略，模型正文正常收尾。
 
 响应读取、Hint和凭据等待服从signal及配置的流空闲超时。消费者退出会取消响应体。在消费者暂停取数据期间不计入provider idle time。
 

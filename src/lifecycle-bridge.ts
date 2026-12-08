@@ -12,11 +12,14 @@ export interface BridgeWarnSink { (message: string, error?: unknown): void }
 export interface LifecycleBridgeOptions {
   client: SessionControlClient
   pendingOpAwaitMs: number
+  /** Let the registered transport use full history without the quarantined cache identity. */
+  continueWithoutHint?: boolean
   /** How long a disposed-but-unsafe session stays quarantined before its state is dropped. */
   quarantineTtlMs?: number
   warn?: BridgeWarnSink
 }
-export const DEFAULT_PENDING_OP_AWAIT_MS = 2_000
+export const DEFAULT_PENDING_OP_AWAIT_MS = 65_000
+const MAX_PREFETCH_WAIT_MS = 2_000
 export const DEFAULT_QUARANTINE_TTL_MS = 30 * 60 * 1_000
 /** @deprecated Retained for API compatibility. Session lineage is no longer inferred by time. */
 export const COMPACTION_LINEAGE_WINDOW_MS = 60_000
@@ -81,35 +84,59 @@ export class LifecycleBridge {
     seeded: boolean; firstOrdinarySent: boolean; parentSessionId: SessionId | undefined
   } {
     const state = sessionId === undefined ? undefined : this.states.get(String(sessionId))
+    const parent = state?.parentSessionId
     return { seeded: state?.seeded ?? false, firstOrdinarySent: state?.firstOrdinarySent ?? false,
-      parentSessionId: state?.parentSessionId }
+      parentSessionId: this.shouldOmitHint(parent) ? undefined : parent }
+  }
+
+  shouldOmitHint(sessionId: SessionId | undefined): boolean {
+    return sessionId !== undefined && this.states.get(String(sessionId))?.unsafe === true
   }
 
   /** Prefetch is advisory. Pending/unknown mutations must not race new inference. */
   async awaitPendingOp(sessionId: SessionId | undefined, signal?: AbortSignal): Promise<void> {
-    const state = sessionId === undefined ? undefined : this.states.get(String(sessionId))
-    if (state === undefined) return
+    if (sessionId !== undefined && this.states.has(String(sessionId))) {
+      await this.waitForControls(String(sessionId), () => {}, signal)
+    }
+  }
+
+  /** The final state check and reservation run in the same turn of the event loop. */
+  private async waitForControls<T>(id: string, ready: (state: SessionState) => T, signal?: AbortSignal): Promise<T> {
     const combined = signal === undefined ? this.signal : AbortSignal.any([signal, this.signal])
     combined.throwIfAborted()
-    let timer: ReturnType<typeof setTimeout> | undefined
+    const current = this.state(id)
+    if (current.pendingOp === undefined && !current.unsafe) return ready(current)
+    let mutationTimer: ReturnType<typeof setTimeout> | undefined
+    let prefetchTimer: ReturnType<typeof setTimeout> | undefined
     let onAbort: (() => void) | undefined
-    const deadline = new Promise<'expired'>((resolve, reject) => {
-      timer = setTimeout(() => resolve('expired'), this.options.pendingOpAwaitMs)
+    const cancelled = new Promise<never>((_, reject) => {
       onAbort = () => reject(combined.reason)
       combined.addEventListener('abort', onAbort, { once: true })
     })
+    let mutationExpired = false
+    let prefetchExpired = false
+    const mutationDeadline = new Promise<void>(resolve => {
+      mutationTimer = setTimeout(() => { mutationExpired = true; resolve() }, this.options.pendingOpAwaitMs)
+    })
+    const prefetchDeadline = new Promise<void>(resolve => {
+      prefetchTimer = setTimeout(() => { prefetchExpired = true; resolve() },
+        Math.min(MAX_PREFETCH_WAIT_MS, this.options.pendingOpAwaitMs))
+    })
     try {
-      while (state.pendingOp !== undefined) {
-        const pending = state.pendingOp
-        if (await Promise.race([pending, deadline]) === 'expired') {
-          this.options.warn?.('llm-agent-hint: control barrier timed out; backend outcome remains unknown')
-          if (state.mutations > 0 || state.unsafe) throw new ControlBarrierError()
-          return
+      while (true) {
+        combined.throwIfAborted()
+        const state = this.state(id)
+        if (state.unsafe) {
+          if (!this.options.continueWithoutHint) throw new ControlBarrierError()
+          return ready(state)
         }
+        if (state.pendingOp === undefined || (state.mutations === 0 && prefetchExpired)) return ready(state)
+        if (mutationExpired) throw new ControlBarrierError()
+        await Promise.race([state.pendingOp, state.mutations === 0 ? prefetchDeadline : mutationDeadline, cancelled])
       }
-      if (state.unsafe) throw new ControlBarrierError()
     } finally {
-      clearTimeout(timer)
+      clearTimeout(mutationTimer)
+      clearTimeout(prefetchTimer)
       if (onAbort !== undefined) combined.removeEventListener('abort', onAbort)
     }
   }
@@ -120,12 +147,11 @@ export class LifecycleBridge {
     signal?.throwIfAborted()
     if (sessionId === undefined) return () => {}
     this.ensureResume(sessionId, model)
-    await this.awaitPendingOp(sessionId, signal)
-    this.signal.throwIfAborted()
-    signal?.throwIfAborted()
-    const state = this.state(String(sessionId))
-    // No await between checking the mutation queue and reserving the stream.
-    if (state.mutations > 0 || state.unsafe) throw new ControlBarrierError()
+    return this.waitForControls(String(sessionId), state => this.reserveStream(state, model), signal)
+  }
+
+  private reserveStream(state: SessionState, model: string): () => void {
+    if (state.unsafe) return () => {}
     state.generation++
     // Keep the state associated with this lease even if disposal races HTTP acceptance.
     state.lastModel = model
@@ -139,7 +165,7 @@ export class LifecycleBridge {
   }
 
   noteOrdinaryRequest(sessionId: SessionId | undefined, model: string): void {
-    if (sessionId === undefined || this.disposed) return
+    if (sessionId === undefined || this.disposed || this.shouldOmitHint(sessionId)) return
     const id = String(sessionId)
     if (this.lastOrdinarySessionId !== undefined && this.lastOrdinarySessionId !== id) this.markForPause(this.lastOrdinarySessionId)
     this.lastOrdinarySessionId = id
@@ -197,12 +223,14 @@ export class LifecycleBridge {
     const id = String(session.id), state = this.states.get(id)
     if (this.lastOrdinarySessionId === id) this.lastOrdinarySessionId = undefined
     this.sweepQuarantine()
-    if (state?.lastModel === undefined) { this.states.delete(id); return }
+    if (state === undefined || (state.lastModel === undefined && !state.unsafe)) { this.states.delete(id); return }
     const incarnation = state.incarnation
     const pending = state.archived ? state.pendingOp ?? Promise.resolve() : this.track(id, 'stop', state.lastModel)
     void pending.then(() => {
-      if (this.states.get(id) !== state || state.incarnation !== incarnation) return
+      if (this.states.get(id) !== state || state.incarnation !== incarnation || state.active > 0) return
       if (!state.unsafe) { this.states.delete(id); return }
+      // Keep the old identity suppressed across reopen for the host lifetime.
+      if (this.options.continueWithoutHint) return
       // Unknown mutation outcomes stay quarantined even if the session reopens, but
       // only for a bounded time: an abandoned id must not pin memory forever.
       state.quarantineSince = Date.now()
@@ -266,6 +294,7 @@ export class LifecycleBridge {
   private track(id: string, verb: SessionControlVerb, model?: string): Promise<void> {
     if (this.disposed) return Promise.resolve()
     const state = this.state(id), generation = state.generation
+    if (state.unsafe) return Promise.resolve()
     const resumeAttempt = state.resumeAttempt
     const mutating = verb !== 'resume'
     if (mutating) state.mutations++
@@ -276,7 +305,9 @@ export class LifecycleBridge {
     const dependencies = [state.pendingOp, state.dataIdle].filter(value => value !== undefined)
     const promise = dependencies.length === 0 ? dispatch() : Promise.all(dependencies).then(dispatch)
     const tracked = promise.then(result => {
-      if (mutating && (result.status === 'unknown' || (result.status === 'cancelled' && result.dispatched))) state.unsafe = true
+      if (mutating && (result.status === 'unknown' || (result.status === 'cancelled' && result.dispatched))) {
+        this.quarantine(state)
+      }
       // A prefetch can fail after the advisory barrier already let data start.
       // Its own attempt identity, rather than the data generation, owns recovery.
       if (verb === 'resume' && state.resumeAttempt === resumeAttempt
@@ -285,7 +316,7 @@ export class LifecycleBridge {
         state.nextResumeAt = Date.now() + 1000
       }
     }).catch(error => {
-      if (mutating) state.unsafe = true
+      if (mutating) this.quarantine(state)
       this.options.warn?.('llm-agent-hint: control operation failed', error)
     }).finally(() => {
       if (mutating) state.mutations--
@@ -293,5 +324,12 @@ export class LifecycleBridge {
     })
     state.pendingOp = tracked
     return tracked
+  }
+
+  private quarantine(state: SessionState): void {
+    state.unsafe = true
+    if (this.options.continueWithoutHint) {
+      this.options.warn?.('llm-agent-hint: cache mutation unconfirmed; continuing this session without Hint')
+    }
   }
 }

@@ -17,6 +17,7 @@ import Projections from '@deepseek-ai/dsh-session-projection'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import BasicCompaction from '@deepseek-ai/dsh-compaction-basic'
+import { CompactionId } from '@deepseek-ai/dsh-compaction'
 import type { AgentHandle } from '@deepseek-ai/dsh-agent'
 
 // The actual AgentLoop executes a tool and replays the result through the default
@@ -30,7 +31,13 @@ describe('default Chat on the stock DSH host', () => {
     let text = ''; for await (const chunk of req) text += chunk
     const body = JSON.parse(text)
     requests.push({ path: req.url!, key: req.headers['x-api-key'] as string | undefined, body })
-    if (!body.stream) { res.end('{}'); return }
+    if (!body.stream) {
+      if (body.agent_hint?.session_id === 'unconfirmed-compact' && body.agent_hint.session_control?.type === 'compact') {
+        res.writeHead(503)
+      }
+      res.end('{}')
+      return
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     const toolLoop = body.messages.some((m: any) => m.role === 'user' && m.content === 'run fixture tool')
     const hasToolResult = body.messages.some((m: any) => m.role === 'tool' && m.tool_call_id === 'host-call' && m.content.includes('fixture tool result'))
@@ -112,6 +119,32 @@ describe('default Chat on the stock DSH host', () => {
     expect(ordinary.body.agent_hint.session_control.type).toBe('start')
     const pause = requests.find(r => r.body.agent_hint?.session_control?.type === 'pause')!
     expect(pause).toMatchObject({ path: '/v1/chat/completions', body: { model: 'selected-model' } })
+  })
+  it('continues two turns in the same AgentLoop session after an unconfirmed compact', async () => {
+    const id = SessionId('unconfirmed-compact')
+    const agent = (await ctx.agents.create({ sessionId: id,
+      agentOptions: { provider: 'deepseek-agent-hint', model: 'selected-model' } })).agent
+    const followup = async (text: string) => {
+      agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+      await agent.whenIdle()
+    }
+    await followup('remember fixture-history-marker')
+    const session = ctx.sessions.get(id)!
+    session.append('compaction/end', { compactionId: CompactionId('unconfirmed'), turn: 1 })
+    await vi.waitFor(() => expect(requests.some(({ body }) =>
+      body.agent_hint?.session_id === id && body.agent_hint.session_control?.type === 'compact')).toBe(true))
+    const before = requests.length
+    await followup('first continued turn')
+    await followup('second continued turn')
+    const remaining = requests.slice(before)
+    expect(remaining).toHaveLength(2)
+    for (const { body } of remaining) {
+      expect(body.stream).toBe(true)
+      expect(body).not.toHaveProperty('agent_hint')
+      expect(body.messages).toContainEqual({ role: 'user', content: 'remember fixture-history-marker' })
+    }
+    expect(remaining[1]!.body.messages).toContainEqual({ role: 'user', content: 'first continued turn' })
+    expect(remaining[1]!.body.messages).toContainEqual({ role: 'assistant', content: 'fixture complete' })
   })
   it('refreshes source endpoint, catalog and generation settings through the real Loader', async () => {
     source = { ...source, baseURL: `${baseURL}/changed`, models: [{ id: 'changed-model', contextWindow: 65536 }], maxTokens: 64 }

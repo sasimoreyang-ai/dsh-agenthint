@@ -168,7 +168,7 @@ async function* sseEvents(response: Response, signal: AbortSignal, activity: () 
           let parsed: unknown
           try { parsed = JSON.parse(event.data) } catch { throw malformed('invalid SSE JSON') }
           const value = record(parsed)
-          if (event.eventName === 'error' || value.error !== undefined) throw providerError(value)
+          if (event.eventName === 'error' || value.error != null) throw providerError(value)
           yield value
         } else if (line.startsWith('data:')) {
           const value = line.slice(5).replace(/^ /, '')
@@ -190,24 +190,20 @@ function finishOf(raw: unknown): FinishReason {
   if (raw === 'content_filter') throw new LlmError('Provider refused the response', 'REFUSAL')
   throw malformed('unknown finish reason')
 }
-/** Only complete provider samples may replace token accounting; absence is not zero. */
+/** Keep complete measurements and omit optional counters the provider could not report consistently. */
 function tokenUsage(value: unknown): TokenUsage | undefined {
-  const raw = record(value)
-  const count = (v: unknown): number | undefined => {
-    if (v == null) return undefined
-    if (!Number.isSafeInteger(v) || (v as number) < 0) throw malformed('invalid token usage')
-    return v as number
-  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const raw = value as Record<string, any>
+  const count = (v: unknown): number | undefined =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined
   const input = count(raw.prompt_tokens), output = count(raw.completion_tokens)
-  const cached = count(raw.prompt_tokens_details?.cached_tokens ?? raw.prompt_cache_hit_tokens) ?? 0
-  const total = count(raw.total_tokens), reasoning = count(raw.completion_tokens_details?.reasoning_tokens)
-  if (input !== undefined && cached > input) throw malformed('cached token count exceeds input')
-  if (output !== undefined && reasoning !== undefined && reasoning > output) throw malformed('reasoning token count exceeds output')
   if (input === undefined || output === undefined) return undefined
-  if (total !== undefined && total !== input + output) throw malformed('total token count does not match input and output')
+  const reportedCached = count(raw.prompt_tokens_details?.cached_tokens ?? raw.prompt_cache_hit_tokens)
+  const cached = reportedCached !== undefined && reportedCached <= input ? reportedCached : 0
+  const total = count(raw.total_tokens), reasoning = count(raw.completion_tokens_details?.reasoning_tokens)
   return { inputTokens: input - cached, outputTokens: output, ...cached ? { cacheReadTokens: cached } : {},
-    ...total === undefined ? {} : { totalTokens: total },
-    ...reasoning === undefined ? {} : { reasoningTokens: reasoning } }
+    ...total !== undefined && total === input + output ? { totalTokens: total } : {},
+    ...reasoning !== undefined && reasoning <= output ? { reasoningTokens: reasoning } : {} }
 }
 async function* translate(events: AsyncIterable<Record<string, any> | 'done'>): AsyncGenerator<StreamChunk> {
   let textIndex: number | undefined, reasoningIndex: number | undefined, index = 0
@@ -227,7 +223,7 @@ async function* translate(events: AsyncIterable<Record<string, any> | 'done'>): 
       const choice = record(raw), delta = record(choice.delta ?? {})
       const reasoning = delta.reasoning_content ?? delta.reasoning
       if (reason !== undefined && (delta.content || reasoning || delta.tool_calls?.length)) throw malformed('content after finish reason')
-      if (reasoning !== undefined && typeof reasoning !== 'string') throw malformed('invalid reasoning delta')
+      if (reasoning != null && typeof reasoning !== 'string') throw malformed('invalid reasoning delta')
       if (reasoning) {
         if (reasoningIndex === undefined) { reasoningIndex = index++; yield { type: 'block-start', index: reasoningIndex, blockType: 'reasoning' } }
         reasoningText += reasoning
@@ -239,7 +235,7 @@ async function* translate(events: AsyncIterable<Record<string, any> | 'done'>): 
         text += delta.content
         yield { type: 'text-delta', index: textIndex, text: delta.content }
       }
-      if (delta.tool_calls !== undefined) {
+      if (delta.tool_calls != null) {
         if (!Array.isArray(delta.tool_calls)) throw malformed('invalid tool calls')
         for (const rawCall of delta.tool_calls) {
           const call = record(rawCall)
@@ -250,10 +246,10 @@ async function* translate(events: AsyncIterable<Record<string, any> | 'done'>): 
             calls.set(call.index, state)
             yield { type: 'block-start', index: state.index, blockType: 'tool-call' }
           }
-          if (call.id !== undefined) { if (typeof call.id !== 'string') throw malformed('invalid tool id'); if (call.id !== state.id) state.id += call.id }
+          if (call.id != null) { if (typeof call.id !== 'string') throw malformed('invalid tool id'); if (call.id !== state.id) state.id += call.id }
           if (call.function !== undefined) {
             const fn = record(call.function)
-            if (fn.name !== undefined) { if (typeof fn.name !== 'string') throw malformed('invalid tool name'); state.name += fn.name }
+            if (fn.name != null) { if (typeof fn.name !== 'string') throw malformed('invalid tool name'); state.name += fn.name }
             if (fn.arguments !== undefined) { if (typeof fn.arguments !== 'string') throw malformed('invalid tool arguments'); state.arguments += fn.arguments }
           }
           // Raw deltas are observable, not permission to execute a tool. The
@@ -327,24 +323,44 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
   private async *generate(options: GenerateOptions<string>, connection: C): AsyncGenerator<StreamChunk> {
     const consumer = new AbortController(), bridge = this.dependencies.bridge
     const signals = [consumer.signal, options.signal, bridge?.signal, this.dependencies.signal].filter((v): v is AbortSignal => v !== undefined)
-    const watchdog = idleWatchdog(AbortSignal.any(signals), connection.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS, 'CHAT_IDLE')
-    const iterator = this.request(options, connection, watchdog.signal, () => watchdog.pulse())
-    try { while (true) { const next = await watchdog.next(iterator); if (next.done) return; yield next.value } }
-    catch (error) {
-      if (timeoutOf(watchdog.signal, 'CHAT_IDLE')) throw new LlmError('Chat stream idle timeout', 'TIMEOUT', { cause: error })
+    const signal = AbortSignal.any(signals)
+    let release: (() => void) | undefined
+    let watchdog: ReturnType<typeof idleWatchdog> | undefined
+    try {
+      signal.throwIfAborted()
+      if (options.purpose === undefined) release = await bridge?.beginOrdinary(options.sessionId, options.model, signal)
+      watchdog = idleWatchdog(signal, connection.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS, 'CHAT_IDLE')
+      const streamWatchdog = watchdog
+      const iterator = this.request(options, connection, streamWatchdog.signal, () => streamWatchdog.pulse())
+      try {
+        while (true) {
+          const next = await streamWatchdog.next(iterator)
+          if (next.done) return
+          yield next.value
+        }
+      } finally {
+        consumer.abort()
+        await iterator.return(undefined).catch(() => undefined)
+      }
+    } catch (error) {
+      if (watchdog && timeoutOf(watchdog.signal, 'CHAT_IDLE')) throw new LlmError('Chat stream idle timeout', 'TIMEOUT', { cause: error })
       if (options.signal?.aborted || bridge?.signal.aborted || this.dependencies.signal?.aborted) throw new LlmError('Chat request aborted', 'ABORTED', { cause: error })
       if (error instanceof LlmError) throw error
       throw new LlmError('Chat transport failed', 'TRANSPORT', { cause: error })
-    } finally { consumer.abort(); watchdog[Symbol.dispose](); await iterator.return(undefined).catch(() => undefined) }
+    } finally {
+      consumer.abort()
+      watchdog?.[Symbol.dispose]()
+      release?.()
+    }
   }
   private async *request(options: GenerateOptions<string>, connection: C, signal: AbortSignal, activity: () => void): AsyncGenerator<StreamChunk> {
     signal.throwIfAborted()
     const facts: ChatRequestFacts = { sessionId: options.sessionId === undefined ? undefined : String(options.sessionId), purpose: options.purpose, model: options.model, signal }
-    const release = options.purpose === undefined ? await this.dependencies.bridge?.beginOrdinary(options.sessionId, options.model, signal) : undefined
+    const omitHint = this.dependencies.bridge?.shouldOmitHint(options.sessionId) === true
     let observation: HintTraceAttempt | undefined
     let dispatched = false
     try {
-      const hint = await abortable(Promise.resolve(this.dependencies.prepareHint?.(facts)), signal)
+      const hint = omitHint ? undefined : await abortable(Promise.resolve(this.dependencies.prepareHint?.(facts)), signal)
       const body = buildBody(options, connection, hint)
       if (hint !== undefined) observation = this.dependencies.trace?.begin({
         plane: 'data', transport: 'chat', model: options.model, hint }, 'prepared')
@@ -362,13 +378,13 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
           let raw: unknown; try { raw = JSON.parse(text) } catch { raw = undefined }
           throw providerError(raw, response.status, response.headers)
         }
-        if (options.purpose === undefined) this.dependencies.onAccepted?.(facts)
+        if (options.purpose === undefined && !omitHint) this.dependencies.onAccepted?.(facts)
         yield* translate(sseEvents(response, signal, activity))
       } finally { await response.body?.cancel().catch(() => undefined) }
     } catch (error) {
       observation?.finish(!dispatched ? (signal.aborted ? 'cancelled' : 'not-dispatched')
         : signal.aborted ? 'cancelled' : 'unknown', { dispatched })
       throw error
-    } finally { release?.() }
+    }
   }
 }

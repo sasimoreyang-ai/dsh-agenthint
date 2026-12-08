@@ -55,14 +55,14 @@ Chat 保留 system/developer/user/assistant/tool 角色、工具调用ID与结�
 
 挂载、切页和异步恢复旧草稿本身都不发送 composing。事件定位依赖目标 DSH 0.2.2-rc.1 的 composer DOM 标记；标记不存在、探测失败或编辑发生在监听器挂载前时，普通请求前 resume 仍可兜底，不保证输入阶段提前量。旧 `activated` RPC 仅为兼容保留，当前客户端不调用。单纯切页不触发 pause，pause 仍以其他会话的普通请求被接受为条件。HTTP 2xx 只代表HTTP接受，不能证明实际KV动作完成。
 
-Chat 缺失或不完整的 usage 不补零；只发布完整有效的计量样本，并拒绝矛盾计数。没有 usage 时正文可以正常完成，用量保持未知。详见[传输合同](docs/transport.md)。
+Chat 只用有效的输入和输出计数更新用量，并丢弃无效的可选计数。完整正文可以正常收尾，用量缺失时保留未知状态。详见[传输合同](docs/transport.md)。
 
 ## 故障策略
 
 - resume 是 advisory：默认等待2秒后可继续普通推理。只重试明确的 HTTP 408/429/5xx，默认一次；明确失败后经过1秒冷却可以再次触发。
-- pause/compact/stop 不自动重试。同会话完整模型流持有 lease；已有 mutation 排队/执行超时或结果未知时，新普通请求会收到 `ControlBarrierError`。
+- pause、compact 和 stop 各发一次。同会话的缓存变更与模型流按序执行。控制请求默认共享 60 秒总预算，普通请求等待变更队列的预算默认 65 秒。
 - 卸载取消尚未派发的队列与重试，并取消在途请求信号；不能撤回后端已经收到的操作。
-- 未知 mutation 在当前桥接器内隔离。请核查协调器并使用新会话ID继续工作，不要通过重启推断旧操作已结束。
+- 若缓存变更结果未知，当前插件实例隔离旧缓存标识，同一会话保留历史并继续发送普通推理请求。使用依赖会话缓存的自定义后端时，可将 `agentHint.sessionControl.continueWithoutHint` 设为 `false` 保留严格屏障。
 
 隔离状态不持久化，也不提供跨实例 fencing。后端异步完成仍需后端完成确认/版本协议。详见 [可靠性与验收边界](docs/reliability.md)。
 

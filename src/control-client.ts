@@ -25,11 +25,15 @@ export interface SessionControlClientOptions {
   warn?: ControlWarnSink
   trace?: HintTrace
 }
-export const DEFAULT_CONTROL_TIMEOUT_MS = 5_000
+export const DEFAULT_CONTROL_TIMEOUT_MS = 60_000
 export const DEFAULT_CONTROL_RETRIES = 1
 
 async function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  signal.throwIfAborted()
+  // The operation may synchronously abort while constructing its promise.
+  if (signal.aborted) {
+    void promise.catch(() => undefined)
+    throw signal.reason
+  }
   let abort: (() => void) | undefined
   try {
     return await Promise.race([promise, new Promise<never>((_, reject) => {
@@ -65,13 +69,14 @@ export class SessionControlClient {
     let observation = this.options.trace?.begin(facts, 'prepared')
     const cancel = () => { observation?.finish('cancelled', { dispatched: false }); return cancelled() }
     if (signal?.aborted || !canSend()) return cancel()
+    const timeout = AbortSignal.timeout(this.options.timeoutMs)
+    const deadline = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
     let connection: ControlConnection
     try {
-      const timeout = AbortSignal.timeout(this.options.timeoutMs)
       const resolving = this.options.resolveConnection === undefined
         ? this.options.resolveApiKey().then(apiKey => ({ endpoint: this.options.endpoint, apiKey }))
         : this.options.resolveConnection()
-      connection = await abortable(resolving, signal === undefined ? timeout : AbortSignal.any([signal, timeout]))
+      connection = await abortable(resolving, deadline)
     } catch (error) {
       if (signal?.aborted) return cancel()
       observation?.finish('not-dispatched', { dispatched: false })
@@ -81,11 +86,16 @@ export class SessionControlClient {
     if (signal?.aborted || !canSend()) return cancel()
     const body = JSON.stringify({ model: model ?? this.options.model, messages: [], stream: false,
       agent_hint: hint })
+    let previousFailure: ControlResult = { status: 'failed', retryable: false }
     for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted || !canSend()) return cancel()
+      if (deadline.aborted) {
+        observation?.finish('not-dispatched', { dispatched: false })
+        return previousFailure
+      }
       if (attempt > 0) observation = this.options.trace?.begin({ ...facts,
         ...observation?.requestId === undefined ? {} : { requestId: observation.requestId }, attempt: attempt + 1 }, 'prepared')
-      if (signal?.aborted || !canSend()) return cancel()
-      const result = await this.attempt(body, verb, connection, signal, observation)
+      const result = await this.attempt(body, verb, connection, deadline, signal, observation)
       if (result.status !== 'accepted') this.options.warn?.(
         `llm-agent-hint: session_control ${verb} for ${sessionId}: ${result.status}`
         + ('httpStatus' in result ? ` HTTP ${result.httpStatus}` : ''))
@@ -93,34 +103,34 @@ export class SessionControlClient {
       // Only prefetch retries explicit transient HTTP rejections.
       if (verb !== 'resume' || result.status !== 'failed' || !result.retryable
         || attempt >= this.options.retries) return result
-      await sleep(200, signal)
+      previousFailure = result
+      await sleep(200, deadline)
     }
   }
 
   private async attempt(body: string, verb: SessionControlVerb,
-    connection: ControlConnection, signal?: AbortSignal, observation?: HintTraceAttempt): Promise<ControlResult> {
-    const timeout = AbortSignal.timeout(this.options.timeoutMs)
+    connection: ControlConnection, deadline: AbortSignal, signal?: AbortSignal, observation?: HintTraceAttempt): Promise<ControlResult> {
     let httpStatus: number | undefined
     try {
       const key = connection.apiKey
       const header = connection.authHeader ?? 'authorization'
       observation?.dispatch()
-      const response = await fetch(connection.endpoint, {
+      const response = await abortable(fetch(connection.endpoint, {
         method: 'POST', redirect: 'error',
         headers: { ...key === undefined ? {} : { [header]: header === 'authorization' ? `Bearer ${key}` : key },
           'content-type': 'application/json', ...attributionHeaders() },
-        body, signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
-      })
+        body, signal: deadline,
+      }), deadline)
       httpStatus = response.status
       if (!response.ok) {
         const transient = response.status === 408 || response.status === 429 || response.status >= 500
         observation?.finish(verb !== 'resume' && transient ? 'unknown' : 'rejected', { httpStatus, dispatched: true })
-        await response.body?.cancel().catch(() => undefined)
+        if (response.body) await abortable(response.body.cancel(), deadline).catch(() => undefined)
         if (verb !== 'resume' && transient) return { status: 'unknown' }
         return { status: 'failed', retryable: transient, httpStatus: response.status }
       }
       // Drain before returning; interrupted bodies retain an unknown outcome.
-      await response.arrayBuffer()
+      await abortable(response.arrayBuffer(), deadline)
       observation?.finish('accepted', { httpStatus, dispatched: true })
       return { status: 'accepted', httpStatus: response.status }
     } catch {
