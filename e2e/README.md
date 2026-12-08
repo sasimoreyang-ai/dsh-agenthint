@@ -3,10 +3,7 @@
 Proves — without a GPU, an engine, or a gateway — that the plugin emits the Hint
 signal on the wire and that the terminal record reaches the DSH Session log.
 
-The trick is a local mock upstream: point `baseURL` at it and it records the
-request headers and bodies the plugin sends. That is stronger evidence than a real
-engine, because the assertion runs against a copy of the bytes that left the
-process.
+A local mock records the request headers and bodies for wire assertions.
 
 ## What it does and does not cover
 
@@ -29,41 +26,43 @@ Prerequisites on the host: `node >= 24.9` (DSH requires it), `pnpm` on `PATH`,
 and a scratch `DSH_HOME` you do not mind creating.
 
 ```bash
-export DSH_HOME=/root/hint-e2e/home
-export MODEL_API_KEY=dummy-key-for-mock      # the mock accepts any value
-export DEEPSEEK_API_KEY=dummy-unused         # the stock deepseek route demands one at boot
-export PATH=/opt/node-v24.9.0/bin:$PATH
+# Run from a checkout of this plugin on Linux. The verifier uses find and zstd.
+set -eu
+repo=$PWD
+stage=$(mktemp -d)
+export DSH_HOME="$stage/home"
+export MODEL_API_KEY=fixture DEEPSEEK_API_KEY=fixture
+npm ci
+npm run build
+pkg=$(npm pack --silent --pack-destination "$stage")
+cli="$repo/node_modules/.bin/dsh"
+"$cli" plugin --profile headless add "$stage/$pkg"
 
-# 1. Install DSH and this plugin into separate scopes.
-mkdir -p /root/hint-e2e/dsh && cd /root/hint-e2e/dsh
-npm init -y && npm i @deepseek-ai/dsh@0.2.2-rc.1
-npm pack --ignore-scripts --pack-destination /root/hint-e2e <plugin-repo>
-npm i /root/hint-e2e/*.tgz
-./node_modules/.bin/dsh plugin --profile headless add file:/root/hint-e2e/*.tgz
-
-# 2. Boot once so the profile skeleton exists (it exits on the missing credential).
-./node_modules/.bin/dsh --profile headless "say hi" || true
-
-# 3. Point the plugin at the mock, then run one turn.
-node e2e/mock-upstream.cjs &
-cat > "$DSH_HOME/settings.yaml" <<'YAML'
-llm-agent-hint:
-  baseURL: http://127.0.0.1:9977
-  apiKeyEnv: MODEL_API_KEY
-  models:
-    - id: mock-model
-      name: Mock Model (AgentHint)
-      contextWindow: 8192
-      maxTokens: 256
-agent-default-model:
-  provider: deepseek-agent-hint
-  model: mock-model
+# Write the native profile patch before the very first boot. Migration of
+# legacy settings.yaml can take effect only on a later invocation.
+cat >> "$DSH_HOME/profiles/headless/cordis.patch.yml" <<'YAML'
+- id: llm-agent-hint
+  config:
+    baseURL: http://127.0.0.1:9977
+    apiKeyEnv: MODEL_API_KEY
+    models:
+      - id: mock-model
+        name: Mock Model (AgentHint)
+        contextWindow: 8192
+        maxTokens: 256
+- id: agent-default-model
+  config:
+    provider: deepseek-agent-hint
+    model: mock-model
 YAML
-./node_modules/.bin/dsh --profile headless "reply with pong"
 
-# 4. Assert.
-SID=$(ls "$DSH_HOME/sessions"/*/ | grep -oE 'session-[0-9a-f-]+' | head -1)
-node e2e/verify-headless.cjs captures.jsonl "$DSH_HOME" "$SID"
+cp "$repo/e2e/mock-upstream.cjs" "$stage/"
+node "$stage/mock-upstream.cjs" &
+mock_pid=$!
+trap 'kill "$mock_pid" 2>/dev/null || true' EXIT
+"$cli" --profile headless "reply with pong"
+sid=$(node -e "const fs=require('node:fs');const rows=fs.readFileSync(process.argv[1],'utf8').trim().split('\n').map(JSON.parse);console.log(rows.find(r=>r.header_hint?.session.state==='start').header_hint.session.session_id)" "$stage/captures.jsonl")
+node "$repo/e2e/verify-headless.cjs" "$stage/captures.jsonl" "$DSH_HOME" "$sid"
 ```
 
 `verify-headless.cjs` exits non-zero and names every failed check.

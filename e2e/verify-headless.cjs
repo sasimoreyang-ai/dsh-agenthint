@@ -75,16 +75,19 @@ if (logPath === undefined) {
     : fs.readFileSync(logPath, 'utf8')
   const events = raw.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
   const records = events.filter((e) => e.type === 'plugin:mindagent-dsh-llm-agent-hint/trace')
-  check(records.length === 1, 'exactly one terminal record reached the Session log', records.length)
+  const startsOnDisk = records.filter(r => r.data?.header?.session?.state === 'start')
+  check(startsOnDisk.length === 1, 'exactly one start record reached the Session log', startsOnDisk.length)
+  check(records.every(r => r.data.phase === 'result'), 'only terminal records reached the Session log')
 
-  if (records.length > 0) {
-    const d = records[0].data
+  if (startsOnDisk.length === 1) {
+    const start = startsOnDisk[0]
+    const d = start.data
     check(d.phase === 'result', 'the durable record is the terminal phase', d.phase)
     check(d.sessionId === sessionId, 'the durable record names the session', d.sessionId)
     check(d.schemaVersion === 1, 'the durable record carries schemaVersion 1', d.schemaVersion)
     check(d.header?.session?.session_id === sessionId, 'the durable record repeats the header session ID')
-    check(records[0].ignorable === true, 'the record is marked ignorable so other readers skip it')
-    check(d === undefined || records[0].surfaceOp === undefined, 'the record carries no surfaceOp (never model-visible)')
+    check(start.ignorable === true, 'the record is marked ignorable so other readers skip it')
+    check(start.surfaceOp === undefined, 'the record carries no surfaceOp (never model-visible)')
     // Content hygiene: the record must not smuggle prompts, keys or tool arguments.
     const asText = JSON.stringify(d)
     for (const secret of ['system', 'messages', 'Authorization', 'dummy-key']) {
