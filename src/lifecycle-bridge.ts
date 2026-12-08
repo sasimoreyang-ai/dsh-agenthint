@@ -20,6 +20,7 @@ export interface LifecycleBridgeOptions {
 }
 export const DEFAULT_PENDING_OP_AWAIT_MS = 65_000
 const MAX_PREFETCH_WAIT_MS = 2_000
+export const MAX_ISOLATED_CACHE_IDS = 4_096
 export const DEFAULT_QUARANTINE_TTL_MS = 30 * 60 * 1_000
 /** @deprecated Retained for API compatibility. Session lineage is no longer inferred by time. */
 export const COMPACTION_LINEAGE_WINDOW_MS = 60_000
@@ -58,6 +59,8 @@ interface SessionState {
 }
 export class LifecycleBridge {
   private readonly states = new Map<string, SessionState>()
+  private readonly isolatedCacheIds = new Set<string>()
+  private hintSuspended = false
   private lastOrdinarySessionId: string | undefined
   private disposed = false
   private readonly lifetime = new AbortController()
@@ -78,6 +81,7 @@ export class LifecycleBridge {
     this.lifetime.abort()
     for (const state of this.states.values()) state.releaseData?.()
     this.states.clear()
+    this.isolatedCacheIds.clear()
     this.lastOrdinarySessionId = undefined
   }
   facts(sessionId: SessionId | undefined): {
@@ -90,7 +94,11 @@ export class LifecycleBridge {
   }
 
   shouldOmitHint(sessionId: SessionId | undefined): boolean {
-    return sessionId !== undefined && this.states.get(String(sessionId))?.unsafe === true
+    return sessionId !== undefined && this.isIsolated(String(sessionId))
+  }
+
+  private isIsolated(id: string): boolean {
+    return this.hintSuspended || this.isolatedCacheIds.has(id) || this.states.get(id)?.unsafe === true
   }
 
   /** Prefetch is advisory. Pending/unknown mutations must not race new inference. */
@@ -101,11 +109,15 @@ export class LifecycleBridge {
   }
 
   /** The final state check and reservation run in the same turn of the event loop. */
-  private async waitForControls<T>(id: string, ready: (state: SessionState) => T, signal?: AbortSignal): Promise<T> {
+  private async waitForControls<T>(id: string, ready: (state?: SessionState) => T, signal?: AbortSignal): Promise<T> {
     const combined = signal === undefined ? this.signal : AbortSignal.any([signal, this.signal])
     combined.throwIfAborted()
+    if (this.isIsolated(id)) {
+      if (!this.options.continueWithoutHint) throw new ControlBarrierError()
+      return ready()
+    }
     const current = this.state(id)
-    if (current.pendingOp === undefined && !current.unsafe) return ready(current)
+    if (current.pendingOp === undefined) return ready(current)
     let mutationTimer: ReturnType<typeof setTimeout> | undefined
     let prefetchTimer: ReturnType<typeof setTimeout> | undefined
     let onAbort: (() => void) | undefined
@@ -125,13 +137,17 @@ export class LifecycleBridge {
     try {
       while (true) {
         combined.throwIfAborted()
-        const state = this.state(id)
-        if (state.unsafe) {
+        if (this.isIsolated(id)) {
           if (!this.options.continueWithoutHint) throw new ControlBarrierError()
-          return ready(state)
+          return ready()
         }
+        const state = this.state(id)
         if (state.pendingOp === undefined || (state.mutations === 0 && prefetchExpired)) return ready(state)
-        if (mutationExpired) throw new ControlBarrierError()
+        if (mutationExpired) {
+          if (!this.options.continueWithoutHint) throw new ControlBarrierError()
+          this.quarantine(id, state, 'cache control still pending at the ordinary-request deadline')
+          return ready()
+        }
         await Promise.race([state.pendingOp, state.mutations === 0 ? prefetchDeadline : mutationDeadline, cancelled])
       }
     } finally {
@@ -150,8 +166,8 @@ export class LifecycleBridge {
     return this.waitForControls(String(sessionId), state => this.reserveStream(state, model), signal)
   }
 
-  private reserveStream(state: SessionState, model: string): () => void {
-    if (state.unsafe) return () => {}
+  private reserveStream(state: SessionState | undefined, model: string): () => void {
+    if (state === undefined) return () => {}
     state.generation++
     // Keep the state associated with this lease even if disposal races HTTP acceptance.
     state.lastModel = model
@@ -177,8 +193,9 @@ export class LifecycleBridge {
     state.pauseSent = false
   }
   onSessionCreated(session: Session): void {
-    if (this.disposed) return
-    const state = this.state(String(session.id))
+    const id = String(session.id)
+    if (this.disposed || this.hintSuspended || this.isolatedCacheIds.has(id)) return
+    const state = this.state(id)
     // Keep outstanding operations and uncertainty across disposal/reopen.
     state.incarnation = {}
     state.seeded = session.surface.nodes.length > 0
@@ -205,8 +222,9 @@ export class LifecycleBridge {
     this.track(id, 'resume', model)
   }
   onAgentStatus(sessionId: SessionId, status: AgentStatus): void {
-    if (this.disposed) return
-    const id = String(sessionId), state = this.state(id)
+    const id = String(sessionId)
+    if (this.disposed || this.isIsolated(id)) return
+    const state = this.state(id)
     state.agentStatus = status
     if (status === 'idle') this.maybePauseIfIdle(id)
   }
@@ -222,15 +240,13 @@ export class LifecycleBridge {
   onSessionDisposed(session: Session): void {
     const id = String(session.id), state = this.states.get(id)
     if (this.lastOrdinarySessionId === id) this.lastOrdinarySessionId = undefined
-    this.sweepQuarantine()
+    if (!this.options.continueWithoutHint) this.sweepQuarantine()
     if (state === undefined || (state.lastModel === undefined && !state.unsafe)) { this.states.delete(id); return }
     const incarnation = state.incarnation
     const pending = state.archived ? state.pendingOp ?? Promise.resolve() : this.track(id, 'stop', state.lastModel)
     void pending.then(() => {
       if (this.states.get(id) !== state || state.incarnation !== incarnation || state.active > 0) return
       if (!state.unsafe) { this.states.delete(id); return }
-      // Keep the old identity suppressed across reopen for the host lifetime.
-      if (this.options.continueWithoutHint) return
       // Unknown mutation outcomes stay quarantined even if the session reopens, but
       // only for a bounded time: an abandoned id must not pin memory forever.
       state.quarantineSince = Date.now()
@@ -292,13 +308,12 @@ export class LifecycleBridge {
     return state
   }
   private track(id: string, verb: SessionControlVerb, model?: string): Promise<void> {
-    if (this.disposed) return Promise.resolve()
+    if (this.disposed || this.isIsolated(id)) return Promise.resolve()
     const state = this.state(id), generation = state.generation
-    if (state.unsafe) return Promise.resolve()
     const resumeAttempt = state.resumeAttempt
     const mutating = verb !== 'resume'
     if (mutating) state.mutations++
-    const canSend = () => !this.disposed && !state.unsafe && state.generation === generation
+    const canSend = () => !this.disposed && !this.isIsolated(id) && !state.unsafe && state.generation === generation
     const dispatch = () => canSend()
       ? this.options.client.send(verb, id, model, this.signal, canSend)
       : Promise.resolve<ControlResult>({ status: 'cancelled', dispatched: false })
@@ -306,7 +321,7 @@ export class LifecycleBridge {
     const promise = dependencies.length === 0 ? dispatch() : Promise.all(dependencies).then(dispatch)
     const tracked = promise.then(result => {
       if (mutating && (result.status === 'unknown' || (result.status === 'cancelled' && result.dispatched))) {
-        this.quarantine(state)
+        this.quarantine(id, state, 'cache mutation unconfirmed')
       }
       // A prefetch can fail after the advisory barrier already let data start.
       // Its own attempt identity, rather than the data generation, owns recovery.
@@ -316,7 +331,7 @@ export class LifecycleBridge {
         state.nextResumeAt = Date.now() + 1000
       }
     }).catch(error => {
-      if (mutating) this.quarantine(state)
+      if (mutating) this.quarantine(id, state, 'cache mutation unconfirmed')
       this.options.warn?.('llm-agent-hint: control operation failed', error)
     }).finally(() => {
       if (mutating) state.mutations--
@@ -326,10 +341,26 @@ export class LifecycleBridge {
     return tracked
   }
 
-  private quarantine(state: SessionState): void {
+  private quarantine(id: string, state: SessionState, reason: string): void {
+    if (this.disposed || this.isIsolated(id)) return
     state.unsafe = true
-    if (this.options.continueWithoutHint) {
-      this.options.warn?.('llm-agent-hint: cache mutation unconfirmed; continuing this session without Hint')
+    if (!this.options.continueWithoutHint) return
+
+    // Release the full runtime state. The ID alone prevents an old cache from
+    // being reused on reopen. At capacity, suspend Hint instead of evicting IDs.
+    if (this.isolatedCacheIds.size >= MAX_ISOLATED_CACHE_IDS) {
+      this.hintSuspended = true
+      this.isolatedCacheIds.clear()
+      for (const active of this.states.values()) active.releaseData?.()
+      this.states.clear()
+      this.lastOrdinarySessionId = undefined
+      this.options.warn?.('llm-agent-hint: isolated cache ID limit reached; suspending Hint for this plugin instance')
+      return
     }
+    this.isolatedCacheIds.add(id)
+    this.states.delete(id)
+    if (this.lastOrdinarySessionId === id) this.lastOrdinarySessionId = undefined
+    state.releaseData?.()
+    this.options.warn?.(`llm-agent-hint: ${reason}; continuing this session without Hint`)
   }
 }

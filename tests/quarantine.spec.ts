@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SESSION_FORMAT_VERSION, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session } from '@deepseek-ai/dsh-session'
-import { ControlBarrierError, DEFAULT_QUARANTINE_TTL_MS, LifecycleBridge } from '../src/lifecycle-bridge.ts'
+import { ControlBarrierError, DEFAULT_QUARANTINE_TTL_MS, LifecycleBridge, MAX_ISOLATED_CACHE_IDS } from '../src/lifecycle-bridge.ts'
 import type { SessionControlClient } from '../src/control-client.ts'
 import type { SessionControlVerb } from '../src/types.ts'
 
@@ -51,6 +51,41 @@ function acceptedClient(): SessionControlClient {
 }
 
 describe('disposed-session quarantine', () => {
+  it('reclaims the isolated runtime state and preserves only suppression across reopen', async () => {
+    const bridge = new LifecycleBridge({ client: unknownClient(), pendingOpAwaitMs: 50, continueWithoutHint: true })
+    try {
+      bridge.noteOrdinaryRequest(SID, 'model-a')
+      expect(bridge.facts(SID).firstOrdinarySent).toBe(true)
+      bridge.onSessionDisposed(sessionOf())
+      await bridge.awaitPendingOp(SID)
+      expect(bridge.facts(SID).firstOrdinarySent).toBe(false)
+      bridge.onSessionCreated(sessionOf())
+      expect(bridge.facts(SID).seeded).toBe(false)
+      expect(bridge.shouldOmitHint(SID)).toBe(true)
+      expect(bridge.shouldOmitHint(OTHER)).toBe(false)
+      const release = await bridge.beginOrdinary(SID, 'model-a')
+      release()
+    } finally { bridge.dispose() }
+  })
+
+  it('bounds isolated IDs without permitting any old cache identity to be reused', async () => {
+    const warn = vi.fn()
+    const bridge = new LifecycleBridge({ client: unknownClient(), pendingOpAwaitMs: 50, continueWithoutHint: true, warn })
+    try {
+      for (let index = 0; index <= MAX_ISOLATED_CACHE_IDS; index++) {
+        const id = SessionId(`retired-${index}`)
+        bridge.noteOrdinaryRequest(id, 'model-a')
+        bridge.onSessionDisposed(sessionOf(id))
+        await bridge.awaitPendingOp(id)
+      }
+      expect(bridge.shouldOmitHint(SessionId('retired-0'))).toBe(true)
+      expect(bridge.shouldOmitHint(OTHER)).toBe(true)
+      expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('isolated cache ID limit reached'))
+      const release = await bridge.beginOrdinary(OTHER, 'model-b')
+      release()
+    } finally { bridge.dispose() }
+  })
+
   it('drops the state immediately when the disposal outcome is known', async () => {
     const bridge = new LifecycleBridge({ client: acceptedClient(), pendingOpAwaitMs: 50 })
     bridge.noteOrdinaryRequest(SID, 'model-a')

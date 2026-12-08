@@ -30,7 +30,7 @@ Each connected generation makes one read-only `available` RPC probe through the 
 
 Chat publishes usage when it has valid input and output counts and drops unusable optional counters. A complete answer can finish with usage still unknown. See [transport](docs/transport.md).
 
-Resume prefetch has a separate advisory wait of at most two seconds. Explicit transient HTTP resume rejections can retry within the control deadline. Full-stream leases keep mutations ordered with direct and prepared dispatch. If a mutation has an unknown outcome, later requests in the same conversation use full history without Hint for the lifetime of this plugin instance. Set `agentHint.sessionControl.continueWithoutHint: false` to require the strict barrier for an endpoint that depends on session caching.
+Resume prefetch has a separate advisory wait of at most two seconds. Explicit transient HTTP resume rejections can retry within the control deadline. Full-stream leases keep mutations ordered with direct and prepared dispatch. If a mutation has an unknown outcome or outlasts the ordinary request's wait budget, that conversation uses full history without Hint for the lifetime of this plugin instance. Set `agentHint.sessionControl.continueWithoutHint: false` to require the strict barrier for an endpoint that depends on session caching.
 
 Quarantine is in memory and does not survive reload/restart or coordinate multiple instances. Investigate the coordinator; use a new session ID to continue rather than treating restart as proof of completion. HTTP acceptance is not KV completion or backend fencing. See [reliability](docs/reliability.md).
 

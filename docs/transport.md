@@ -26,6 +26,8 @@ DSH 首 token 是宿主收到有效 text/reasoning/tool 增量的时间，不等
 
 usage 区分未缓存输入与缓存读入。`prompt_tokens` 与 `completion_tokens` 同时为非负安全整数时才记录该样本。缺失或无效的样本保留已有有效计量。可选计数各自校验，缓存读入不得大于输入，推理计数不得大于输出，总数应等于输入和输出之和。无效的可选计数省略，模型正文正常收尾。
 
+Messages 链式扩展共享一个确认回调。如果这批字段中的 `agent_hint` 被插件覆盖或因缓存隔离而省略，整批字段及其确认一起丢弃，避免把未发送的字段记录为已接受。
+
 响应读取、Hint和凭据等待服从signal及配置的流空闲超时。消费者退出会取消响应体。在消费者暂停取数据期间不计入provider idle time。
 
 HTTP鉴权、限流、额度、服务器、超窗与请求错误按宿主代码分类，保留status、request id和Retry-After；providerRetryPolicy供宿主可选重试插件消费。

@@ -51,6 +51,7 @@ export function agentHintPrepareExtensions(
       bridge.ensureResume(sessionId, model)
       await bridge.awaitPendingOp(sessionId, request.signal)
     }
+    const base = await options.chained(request)
     const facts = bridge?.facts(sessionId) ?? {
       // Without a control plane there is no `firstOrdinarySent` tracking, so
       // every request would re-declare `start`; suppress the verb instead.
@@ -67,9 +68,10 @@ export function agentHintPrepareExtensions(
       seeded: facts.seeded,
       firstOrdinarySent: facts.firstOrdinarySent,
     })
-    const base = await options.chained(request)
-    const fields = { ...base.fields, ...hint === undefined ? {} : { agent_hint: hint } }
-    if (omitHint) delete fields['agent_hint']
+    // The host registry offers one joint accept callback. Drop the whole
+    // batch on collision so that it can never accept a field we removed.
+    const keepBase = !(Object.hasOwn(base.fields, 'agent_hint') && (omitHint || hint !== undefined))
+    const fields = { ...keepBase ? base.fields : {}, ...hint === undefined ? {} : { agent_hint: hint } }
     // The official Messages hook proves preparation and post-2xx acceptance,
     // but does not expose actual dispatch, HTTP status, or failed attempts.
     const observation = hint === undefined ? undefined : options.trace?.begin({
@@ -78,7 +80,7 @@ export function agentHintPrepareExtensions(
       fields,
       async accept() {
         observation?.finish('accepted')
-        await base.accept()
+        if (keepBase) await base.accept()
         if (bridge !== undefined && hint !== undefined) bridge.noteOrdinaryRequest(sessionId, model)
       },
     }

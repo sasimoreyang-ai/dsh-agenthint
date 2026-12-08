@@ -94,6 +94,60 @@ describe('SSE completion, errors and cancellation', () => {
       expect(fetch).toHaveBeenCalledTimes(1)
     } finally { bridge.dispose() }
   })
+  it('sends full history once without Hint when compact queues behind slow prefetch', async () => {
+    let finishResume!: () => void
+    const resume = new Promise<void>(resolve => { finishResume = resolve })
+    const send = vi.fn(async (_verb: string) => {
+      await resume
+      return { status: 'accepted', httpStatus: 200 }
+    })
+    const bridge = new LifecycleBridge({ client: { send } as never, pendingOpAwaitMs: 25, continueWithoutHint: true })
+    const sessionId = 'returning' as never
+    const session = { id: sessionId, header: {}, surface: { nodes: [0] } } as never
+    bridge.onSessionCreated(session)
+    bridge.noteOrdinaryRequest(sessionId, 'm')
+    bridge.ensureResume(sessionId, 'm')
+    bridge.onSessionEvent(session, { type: 'compaction/end', data: {} } as never)
+    response()
+    try {
+      const a = adapter({ bridge, prepareHint: () => ({ session_id: sessionId }) })
+      const chunks = await collect(a, { ...options, sessionId })
+      expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+      expect(fetch).toHaveBeenCalledTimes(1)
+      const body = JSON.parse(vi.mocked(fetch).mock.calls[0]![1]!.body as string)
+      expect(body.messages).toEqual(options.messages)
+      expect(body).not.toHaveProperty('agent_hint')
+      finishResume()
+      await tick()
+      expect(send.mock.calls.map(call => call[0])).toEqual(['resume'])
+      expect(bridge.shouldOmitHint(sessionId)).toBe(true)
+    } finally { finishResume(); bridge.dispose() }
+  })
+  it('omits a prepared Hint if another request isolates that cache during authentication', async () => {
+    let finishAuth!: () => void
+    let startAuth!: () => void
+    const started = new Promise<void>(resolve => { startAuth = resolve })
+    const auth = new Promise<void>(resolve => { finishAuth = resolve })
+    const send = vi.fn()
+    const bridge = new LifecycleBridge({ client: { send } as never, pendingOpAwaitMs: 25, continueWithoutHint: true })
+    const sessionId = 'auth-wait' as never
+    response()
+    try {
+      const existing = collect(adapter({
+        bridge,
+        prepareHint: () => ({ session_id: sessionId }),
+        resolveAuth: async () => { startAuth(); await auth; return { headers: {} } },
+      }), { ...options, sessionId })
+      await started
+      bridge.onSessionEvent({ id: sessionId } as never, { type: 'compaction/end', data: {} } as never)
+      const release = await bridge.beginOrdinary(sessionId, 'm')
+      release()
+      finishAuth()
+      expect((await existing).at(-1)).toMatchObject({ type: 'finish' })
+      expect(JSON.parse(vi.mocked(fetch).mock.calls[0]![1]!.body as string)).not.toHaveProperty('agent_hint')
+      expect(send).not.toHaveBeenCalled()
+    } finally { finishAuth(); bridge.dispose() }
+  })
   it('preserves the non-retryable control barrier code instead of wrapping it as transport failure', async () => {
     const bridge = new LifecycleBridge({ client: { send: async () => ({ status: 'unknown' }) } as never, pendingOpAwaitMs: 10 })
     bridge.noteOrdinaryRequest('s' as never, 'm')

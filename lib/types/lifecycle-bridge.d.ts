@@ -17,6 +17,7 @@ export interface LifecycleBridgeOptions {
     warn?: BridgeWarnSink;
 }
 export declare const DEFAULT_PENDING_OP_AWAIT_MS = 65000;
+export declare const MAX_ISOLATED_CACHE_IDS = 4096;
 export declare const DEFAULT_QUARANTINE_TTL_MS: number;
 /** @deprecated Retained for API compatibility. Session lineage is no longer inferred by time. */
 export declare const COMPACTION_LINEAGE_WINDOW_MS = 60000;
@@ -26,6 +27,8 @@ export declare class ControlBarrierError extends LlmError {
 export declare class LifecycleBridge {
     private readonly options;
     private readonly states;
+    private readonly isolatedCacheIds;
+    private hintSuspended;
     private lastOrdinarySessionId;
     private disposed;
     private readonly lifetime;
@@ -39,6 +42,7 @@ export declare class LifecycleBridge {
         parentSessionId: SessionId | undefined;
     };
     shouldOmitHint(sessionId: SessionId | undefined): boolean;
+    private isIsolated;
     /** Prefetch is advisory. Pending/unknown mutations must not race new inference. */
     awaitPendingOp(sessionId: SessionId | undefined, signal?: AbortSignal): Promise<void>;
     /** The final state check and reservation run in the same turn of the event loop. */

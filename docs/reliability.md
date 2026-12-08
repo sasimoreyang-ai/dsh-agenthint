@@ -16,7 +16,7 @@ SessionControlClient返回accepted、failed、unknown或cancelled（附是否派
 
 普通请求在真正进入适配器前取得lease，覆盖prepareCall与stream两种入口，直到模型流完成、错误、取消或迭代器退出才释放。变更操作等待该会话已开始的流；新普通请求等待最新控制队列尾。
 
-单次控制默认预算 60 秒，普通请求等待缓存变更队列默认预算 65 秒。纯预取最多等待 2 秒，该等待独立于模型流空闲计时。等待期满时仍有变更排队或执行，普通请求返回 `ControlBarrierError`。变更确认失败或未派发时，根据结果继续对话。结果未知时，当前实例隔离旧缓存身份，同一会话后续使用完整历史进行无 Hint 推理。
+单次控制默认预算 60 秒，普通请求等待缓存变更队列默认预算 65 秒。纯预取最多等待 2 秒，该等待独立于模型流空闲计时。变更结果未知，或等待期满时仍有变更排队或执行，默认隔离旧缓存身份。当前请求和后续对话用完整历史进行无 Hint 推理。旧身份下尚未派发的控制会取消，已派发的操作可由后端继续处理。
 
 屏障等待的是控制请求结果。草稿编辑可提前触发预取，实际提前量取决于用户行为和组件时序。
 
@@ -26,7 +26,7 @@ SessionControlClient返回accepted、failed、unknown或cancelled（附是否派
 
 插件lifetime signal取消解析、退避、fetch和排队发送，卸载后不再派发新的控制。已经到达后端的操作不能撤回。请求取消或客户端超时不是后端停止证明。
 
-需要严格屏障的部署可配置 `agentHint.sessionControl.continueWithoutHint: false`。遇到 `ControlBarrierError` 时核对协调器的会话、动作与结果。隔离状态保存在当前插件实例内，进程重启和其他 DSH 实例无法读取该状态。
+需要严格屏障的部署可配置 `agentHint.sessionControl.continueWithoutHint: false`。遇到 `ControlBarrierError` 时核对协调器的会话、动作与结果。默认降级会释放会话运行态，在当前插件实例内保留至多 4096 个隔离 ID。若需要隔离更多 ID，该实例暂停全部 Hint，普通推理继续。进程重启和其他 DSH 实例无法读取该状态。
 
 ## 后端仍需负责
 

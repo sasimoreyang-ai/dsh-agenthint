@@ -356,7 +356,8 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
   private async *request(options: GenerateOptions<string>, connection: C, signal: AbortSignal, activity: () => void): AsyncGenerator<StreamChunk> {
     signal.throwIfAborted()
     const facts: ChatRequestFacts = { sessionId: options.sessionId === undefined ? undefined : String(options.sessionId), purpose: options.purpose, model: options.model, signal }
-    const omitHint = this.dependencies.bridge?.shouldOmitHint(options.sessionId) === true
+    const bridge = this.dependencies.bridge
+    let omitHint = bridge?.shouldOmitHint(options.sessionId) === true
     let observation: HintTraceAttempt | undefined
     let dispatched = false
     try {
@@ -366,6 +367,13 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
         plane: 'data', transport: 'chat', model: options.model, hint }, 'prepared')
       const auth = await abortable(this.dependencies.resolveAuth(connection), signal)
       signal.throwIfAborted()
+      // Another turn can isolate this cache while credentials are resolving.
+      if (!omitHint && bridge?.shouldOmitHint(options.sessionId)) {
+        omitHint = true
+        delete body.agent_hint
+        observation?.finish('not-dispatched', { dispatched: false })
+        observation = undefined
+      }
       const payload = JSON.stringify(body)
       observation?.dispatch()
       dispatched = true
