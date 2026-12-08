@@ -23,16 +23,19 @@ import type { AgentHandle } from '@deepseek-ai/dsh-agent'
 // The actual AgentLoop executes a tool and replays the result through the default
 // Chat route. Only model HTTP and credential storage are controlled fixtures.
 describe('default Chat on the stock DSH host', () => {
-  const ctx = new Context(), requests: { path: string; key?: string; body: any }[] = []
+  const ctx = new Context(), requests: { path: string; key?: string; hint?: any; body: any }[] = []
   let toolExecutions = 0, baseURL: string, source: Record<string, unknown>
   let handle: AgentHandle
   const compactions: any[] = []
   const server = createServer(async (req, res) => {
     let text = ''; for await (const chunk of req) text += chunk
     const body = JSON.parse(text)
-    requests.push({ path: req.url!, key: req.headers['x-api-key'] as string | undefined, body })
+    const raw = req.headers['x-agent-hint'] as string | undefined
+    const hint = raw && JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'))
+    requests.push({ hint, path: req.url!, key: req.headers['x-api-key'] as string | undefined, body })
     if (!body.stream) {
-      if (body.agent_hint?.session_id === 'unconfirmed-compact' && body.agent_hint.session_control?.type === 'compact') {
+      if ((hint?.session.session_id === 'unconfirmed-compact' && hint.session.state === 'compact')
+        || (hint?.session.session_id === 'host-agent' && hint.session.state === 'pause')) {
         res.writeHead(503)
       }
       res.end('{}')
@@ -86,12 +89,13 @@ describe('default Chat on the stock DSH host', () => {
     handle = await ctx.agents.create({ sessionId: SessionId('host-agent'), agentOptions: { provider: 'deepseek-agent-hint', model: 'selected-model' } })
     handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'run fixture tool' }], source: { kind: 'user' } }))
     await handle.agent.whenIdle()
-    const calls = requests.filter(r => r.body.stream && r.body.agent_hint?.session_id === 'host-agent')
+    const calls = requests.filter(r => r.body.stream && r.hint?.session.session_id === 'host-agent')
     expect(toolExecutions).toBe(1); expect(calls).toHaveLength(2)
     expect(calls[0].body.messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('preserve these system instructions') })
-    expect(calls[0]).toMatchObject({ path: '/v1/chat/completions', key: 'fixture-source-key', body: { model: 'selected-model', max_tokens: 128, reasoning_effort: 'none', agent_hint: { session_control: { type: 'start' } } } })
+    expect(calls[0]).toMatchObject({ path: '/v1/chat/completions', key: 'fixture-source-key', body: { model: 'selected-model', max_tokens: 128, reasoning_effort: 'none' }, hint: { session: { state: 'start', call_index: 1, epoch: 0 }, priority_control: { priority: { level: 3 } } } })
     expect(calls[1].body.messages).toContainEqual({ role: 'tool', tool_call_id: 'host-call', content: 'fixture tool result' })
-    expect(calls[1].body.agent_hint).toEqual({ session_id: 'host-agent' })
+    expect(calls[1].hint).toMatchObject({ session: { session_id: 'host-agent', state: 'append', call_index: 2 }, priority_control: { priority: { level: 1 } } })
+    expect(calls.every(call => !('agent_hint' in call.body))).toBe(true)
     expect(await ctx.llm.resolveModelInfo('deepseek-agent-hint', 'selected-model')).toMatchObject({ context: { contextWindow: 32768 }, defaultMaxTokens: 128 })
   }, 10000)
   it('feeds the real pressure-compaction consumer and emits compact after a committed summary', async () => {
@@ -103,8 +107,8 @@ describe('default Chat on the stock DSH host', () => {
       await handle.agent.whenIdle()
     }
     expect(compactions.some(c => c.error === undefined), JSON.stringify(compactions)).toBe(true)
-    expect(requests.slice(before).some(r => r.body.stream && r.body.agent_hint === undefined)).toBe(true)
-    await vi.waitFor(() => expect(requests.some(r => r.body.agent_hint?.session_control?.type === 'compact')).toBe(true))
+    expect(requests.slice(before).some(r => r.body.stream && r.hint === undefined)).toBe(true)
+    await vi.waitFor(() => expect(requests.some(r => r.hint?.session.state === 'compact')).toBe(true))
   }, 10000)
   it('does not let a background title change state; ordinary control uses the selected model and normalized URL', async () => {
     ctx.sessions.create(SessionId('background-b'))
@@ -112,13 +116,19 @@ describe('default Chat on the stock DSH host', () => {
     await run('background-b', 'session-title')
     await new Promise(r => setTimeout(r, 10))
     expect(requests.slice(before)).toHaveLength(1)
-    expect(requests.at(-1)!.body.agent_hint).toBeUndefined()
+    expect(requests.at(-1)!.hint).toBeUndefined()
     await run('background-b')
-    await vi.waitFor(() => expect(requests.some(r => r.body.agent_hint?.session_id === 'host-agent' && r.body.agent_hint?.session_control?.type === 'pause')).toBe(true))
-    const ordinary = requests.find(r => r.body.stream && r.body.agent_hint?.session_id === 'background-b')!
-    expect(ordinary.body.agent_hint.session_control.type).toBe('start')
-    const pause = requests.find(r => r.body.agent_hint?.session_control?.type === 'pause')!
-    expect(pause).toMatchObject({ path: '/v1/chat/completions', body: { model: 'selected-model' } })
+    await vi.waitFor(() => expect(requests.some(r => r.hint?.session.session_id === 'host-agent' && r.hint?.session.state === 'pause')).toBe(true))
+    const ordinary = requests.find(r => r.body.stream && r.hint?.session.session_id === 'background-b')!
+    expect(ordinary.hint.session.state).toBe('start')
+    const pause = requests.find(r => r.hint?.session.state === 'pause')!
+    expect(pause).toMatchObject({ path: '/v1/chat/completions', body: { model: 'selected-model', messages: [], stream: false },
+      hint: { context_management: { manage_request: true, edits: [{ type: 'offload', target: 'session' }] } } })
+    expect(pause.body).not.toHaveProperty('agent_hint')
+    await run('host-agent')
+    expect(requests.filter(r => r.body.stream).at(-1)?.hint.session).toMatchObject({
+      session_id: 'host-agent', state: 'append',
+    })
   })
   it('continues two turns in the same AgentLoop session after an unconfirmed compact', async () => {
     const id = SessionId('unconfirmed-compact')
@@ -131,14 +141,15 @@ describe('default Chat on the stock DSH host', () => {
     await followup('remember fixture-history-marker')
     const session = ctx.sessions.get(id)!
     session.append('compaction/end', { compactionId: CompactionId('unconfirmed'), turn: 1 })
-    await vi.waitFor(() => expect(requests.some(({ body }) =>
-      body.agent_hint?.session_id === id && body.agent_hint.session_control?.type === 'compact')).toBe(true))
+    await vi.waitFor(() => expect(requests.some(({ hint }) =>
+      hint?.session.session_id === id && hint.session.state === 'compact')).toBe(true))
     const before = requests.length
     await followup('first continued turn')
     await followup('second continued turn')
     const remaining = requests.slice(before)
     expect(remaining).toHaveLength(2)
-    for (const { body } of remaining) {
+    for (const { body, hint } of remaining) {
+      expect(hint).toBeUndefined()
       expect(body.stream).toBe(true)
       expect(body).not.toHaveProperty('agent_hint')
       expect(body.messages).toContainEqual({ role: 'user', content: 'remember fixture-history-marker' })

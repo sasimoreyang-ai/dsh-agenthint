@@ -4,7 +4,7 @@ Proves — without a GPU, an engine, or a gateway — that the plugin emits the 
 signal on the wire and that the terminal record reaches the DSH Session log.
 
 The trick is a local mock upstream: point `baseURL` at it and it records the
-exact request bodies the plugin sends. That is stronger evidence than a real
+request headers and bodies the plugin sends. That is stronger evidence than a real
 engine, because the assertion runs against a copy of the bytes that left the
 process.
 
@@ -12,9 +12,9 @@ process.
 
 | Covered | Not covered |
 |---|---|
-| `agent_hint` shape and presence on the ordinary request | KV reuse or any speedup (needs a real engine) |
-| `agent_hint` **absent** on harness-generated background work | `resume` (needs a browser composer draft) |
-| `session_control.type = start` and `stop` | `pause` (needs two live sessions) |
+| `X-Agent-Hint` shape and presence on the ordinary request | KV reuse or any speedup (needs a real engine) |
+| `X-Agent-Hint` **absent** on harness-generated background work | `resume` (needs a browser composer draft) |
+| `session.state = start` and `stop` | `pause` (needs two live sessions) |
 | Terminal-only trace record in `session.v4.jsonl` | `compact` (needs a compaction) |
 | Record hygiene: no prompts, keys or tool arguments | Gateway transparency (needs the real gateway) |
 | The turn still opens, closes and records the reply | Browser UI |
@@ -71,9 +71,9 @@ node e2e/verify-headless.cjs captures.jsonl "$DSH_HOME" "$SID"
 ## What a passing run shows
 
 ```
-agent_hint: {"session_id":"session-…","session_control":{"type":"start"}}   ← ordinary request
-agent_hint: undefined                                                      ← title request, by design
-agent_hint: {"session_id":"session-…","session_control":{"type":"stop"}}   ← control request
+decoded header.session.state = start  (ordinary request)
+no X-Agent-Hint header               (title request)
+decoded header.session.state = stop   (manage request with an evict edit)
 ```
 
 and one `plugin:mindagent-dsh-llm-agent-hint/trace` event in the Session log

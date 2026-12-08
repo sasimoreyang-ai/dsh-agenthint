@@ -1,17 +1,13 @@
 /**
- * Register the `deepseek-agent-hint` route: Chat or DeepSeek Messages aimed
- * at a MindIE-Motor coordinator, whose ordinary requests carry the `agent_hint`
- * field (session identity, optional fork lineage, optional cache policy) and
- * whose session lifecycle events plus the first ordinary request of a seeded
- * session drive `session_control` manage requests
- * (`resume`/`pause`/`compact`/`stop`) against the coordinator chat-completions
- * infer endpoint.
+ * Register the Chat or Messages route for MindIE-Motor. Ordinary requests
+ * carry identity and scheduling metadata. Manage requests carry cache edits.
+ * The default wire format is X-Agent-Hint; body mode supports older engines.
  *
  * The endpoint and model catalog fall back to the sibling DeepSeek route, so an
  * operator using a compatible backend avoids duplicate configuration. Messages
  * uses the official pipeline; Chat owns its protocol mapping and model contract;
  * connection facts resolve per request. Credentials may inherit only for the
- * same endpoint. Prefetch is advisory. Unconfirmed cache mutations isolate
+ * same endpoint. Prefetch is advisory. Unconfirmed compactions isolate
  * the old cache identity while ordinary requests can use the full history.
  * @module @deepseek-ai/dsh-llm-agent-hint
  */

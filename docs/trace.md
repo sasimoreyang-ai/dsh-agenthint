@@ -1,5 +1,8 @@
 # Hint trace
 
+请求头模式下，记录的 `header` 是实际用于编码的协议对象，包含 session、调度或缓存编辑。原有 `hint` 摘要保留给历史日志读取器。
+
+
 默认开启独立的、按会话查询的适配器 trace。记录**同时**落到两处：
 
 1. **DSH 会话日志**（`session.v4.jsonl`，与 `turn/start`、消息等会话事件放在同一个文件里），使用 DSH 0.2.2-rc.1 新增的 `appendPluginRecord` 通道，一条 attempt 只写一条终态记录；

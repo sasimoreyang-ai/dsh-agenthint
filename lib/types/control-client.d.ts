@@ -1,3 +1,5 @@
+/** Bounded advisory control transport. HTTP acceptance is not KV completion. */
+import { type HeaderHint } from './header-protocol.ts';
 import type { SessionControlVerb } from './types.ts';
 import type { HintTrace } from './trace.ts';
 export type ControlResult = {
@@ -37,6 +39,6 @@ export declare class SessionControlClient {
     private readonly options;
     constructor(options: SessionControlClientOptions);
     /** No automatic retry of mutating verbs or ambiguous network outcomes. */
-    send(verb: SessionControlVerb, sessionId: string, model?: string, signal?: AbortSignal, canSend?: () => boolean): Promise<ControlResult>;
+    send(verb: SessionControlVerb, sessionId: string, model?: string, signal?: AbortSignal, canSend?: () => boolean, headerHint?: HeaderHint): Promise<ControlResult>;
     private attempt;
 }

@@ -1,9 +1,12 @@
+/** Bounded, non-authoritative adapter diagnostics; no prompts, credentials or raw errors. */
+import type { HeaderHint } from './header-protocol.ts';
 import type { AgentHintWire } from './types.ts';
 import type { HintTraceRecord } from './trace-record.ts';
 export interface HintTraceFacts {
     plane: HintTraceRecord['plane'];
     transport: HintTraceRecord['transport'];
     model: string;
+    header?: HeaderHint | undefined;
     hint: AgentHintWire;
     attempt?: number;
     requestId?: string;

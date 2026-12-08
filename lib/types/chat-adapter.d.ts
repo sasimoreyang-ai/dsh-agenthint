@@ -2,6 +2,7 @@
 import { LlmAdapter } from '@deepseek-ai/dsh-llm';
 import type { GenerateOptions, LlmModelInfo, LlmResolvedModelInfo, PreparedAdapterCall, StreamChunk, ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm';
 import type { DeepSeekConnectionOptions } from '@deepseek-ai/dsh-llm-deepseek';
+import { HeaderProtocol } from './header-protocol.ts';
 import type { AgentHintWire } from './types.ts';
 import type { LifecycleBridge } from './lifecycle-bridge.ts';
 import type { HintTrace } from './trace.ts';
@@ -33,6 +34,7 @@ export interface ChatAdapterDependencies<C extends ChatConnectionOptions = ChatC
     resolveAuth(connection: C): Promise<{
         headers: Record<string, string>;
     }>;
+    protocol?: HeaderProtocol | undefined;
     prepareHint?(request: ChatRequestFacts): AgentHintWire | undefined | Promise<AgentHintWire | undefined>;
     onAccepted?(request: ChatRequestFacts): void;
     bridge?: LifecycleBridge;

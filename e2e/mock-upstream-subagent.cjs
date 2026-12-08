@@ -28,7 +28,8 @@ const server = http.createServer((req, res) => {
       at: new Date().toISOString(),
       seq: n,
       url: req.url,
-      agent_hint: body?.agent_hint,
+      header_hint: req.headers['x-agent-hint'] &&
+        JSON.parse(Buffer.from(req.headers['x-agent-hint'], 'base64url').toString('utf8')),
       sawToolResult: hasToolResult,
       messageRoles: (body?.messages ?? []).map((m) => m.role),
       systemHead: typeof body?.messages?.[0]?.content === 'string' ? body.messages[0].content.slice(0, 90) : null,

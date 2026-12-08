@@ -1,3 +1,34 @@
+type State = 'start' | 'append' | 'pause' | 'resume' | 'stop' | 'compact';
+interface Position {
+    call_index: number;
+    epoch: number;
+}
+interface CacheHint {
+    type: 'ephemeral';
+    ttl_s: number;
+    msg_offset: number;
+}
+export interface HeaderHint {
+    session: Position & {
+        session_id: string;
+        parent_session_id?: string;
+        state: State;
+    };
+    priority_control?: {
+        priority: {
+            level: 1 | 3;
+            reason: 'critical_path' | 'user_waiting';
+        };
+    };
+    cache_control?: CacheHint;
+    context_management?: {
+        manage_request: true;
+        edits: [{
+            type: 'offload' | 'prefetch' | 'evict';
+            target: 'session';
+        }];
+    };
+}
 /** Content-free diagnostic records written to stdout and the DSH Session log. */
 export interface HintTraceRecord {
     schemaVersion: 1;
@@ -14,6 +45,7 @@ export interface HintTraceRecord {
     httpStatus?: number;
     durationMs?: number;
     dispatched?: boolean;
+    header?: HeaderHint;
     hint: {
         session_id: string;
         parent_session_id?: string;
@@ -25,3 +57,4 @@ export interface HintTraceRecord {
         };
     };
 }
+export {};

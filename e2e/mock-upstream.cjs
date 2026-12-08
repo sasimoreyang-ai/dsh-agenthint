@@ -25,7 +25,8 @@ const server = http.createServer((req, res) => {
       },
       body: body === null ? { unparsed: raw.slice(0, 2000) } : body,
       // The two fields under test, lifted out so the assertion is unambiguous.
-      agent_hint: body === null ? undefined : body.agent_hint,
+      header_hint: req.headers['x-agent-hint'] &&
+        JSON.parse(Buffer.from(req.headers['x-agent-hint'], 'base64url').toString('utf8')),
     }) + '\n')
 
     if (req.method !== 'POST') {

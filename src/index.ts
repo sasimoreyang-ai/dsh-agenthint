@@ -1,17 +1,13 @@
 /**
- * Register the `deepseek-agent-hint` route: Chat or DeepSeek Messages aimed
- * at a MindIE-Motor coordinator, whose ordinary requests carry the `agent_hint`
- * field (session identity, optional fork lineage, optional cache policy) and
- * whose session lifecycle events plus the first ordinary request of a seeded
- * session drive `session_control` manage requests
- * (`resume`/`pause`/`compact`/`stop`) against the coordinator chat-completions
- * infer endpoint.
+ * Register the Chat or Messages route for MindIE-Motor. Ordinary requests
+ * carry identity and scheduling metadata. Manage requests carry cache edits.
+ * The default wire format is X-Agent-Hint; body mode supports older engines.
  *
  * The endpoint and model catalog fall back to the sibling DeepSeek route, so an
  * operator using a compatible backend avoids duplicate configuration. Messages
  * uses the official pipeline; Chat owns its protocol mapping and model contract;
  * connection facts resolve per request. Credentials may inherit only for the
- * same endpoint. Prefetch is advisory. Unconfirmed cache mutations isolate
+ * same endpoint. Prefetch is advisory. Unconfirmed compactions isolate
  * the old cache identity while ordinary requests can use the full history.
  * @module @deepseek-ai/dsh-llm-agent-hint
  */
@@ -24,7 +20,8 @@ import { catalogModelInfo } from '@deepseek-ai/dsh-llm-deepseek'
 import { getOrCreateAnonymousUserId } from '@deepseek-ai/dsh-anonymous-user-id'
 import { Config, plainOptions, resolveAdapterOptions } from './config.ts'
 import type { ResolvedAgentHintOptions } from './config.ts'
-import { AgentHintAdapter } from './adapter.ts'
+import { HeaderProtocol, servingPosition } from './header-protocol.ts'
+import { AgentHintAdapter, messagesHeaders } from './adapter.ts'
 import { ChatCompletionsAdapter, chatCompletionsURL } from './chat-adapter.ts'
 import { buildAgentHint } from './agent-hint.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -99,6 +96,18 @@ export function apply(ctx: Context, config: Config): void {
     const sessions = ctx.get('sessions')
     return sessions === undefined ? undefined : sessions.get(SessionId(sessionId))
   }
+  const protocol = hintEnabled && config.agentHint?.wireFormat !== 'body'
+    ? new HeaderProtocol(liveSession, config.agentHint?.priority !== 'omit', config.agentHint?.cachePolicy !== 'omit')
+    : undefined
+  if (protocol) {
+    ctx.on('session/created', session => protocol.created(session), { global: true })
+    ctx.on('session/event', (session, event) => protocol.event(session, event), { global: true })
+    ctx.inject(['sessionProjections'], async scope => {
+      const handle = await scope.sessionProjections.register(servingPosition)
+      protocol.readPosition = session => handle.stateOf(session)
+      scope.effect(() => () => { delete protocol.readPosition }, 'agent-hint: scheduling projection')
+    })
+  }
   const writeSessionRecord = traceEnabled && traceConfig?.writeToSession !== false
     ? createSessionTraceSink({ resolveSession: liveSession, maxRecords: traceMaxRecords,
       warn: message => ctx.logger.warn(message) })
@@ -111,6 +120,7 @@ export function apply(ctx: Context, config: Config): void {
     ...writeSessionRecord === undefined ? {} : { writeSessionRecord } })
   const bridge = controlEnabled
     ? new LifecycleBridge({
+      protocol,
       client: new SessionControlClient({
         endpoint: sessionControl?.endpoint ?? chatCompletionsURL(options().baseURL),
         resolveApiKey: async () => resolveApiKey(options()),
@@ -180,6 +190,7 @@ export function apply(ctx: Context, config: Config): void {
     bridge,
     signal: lifetime.signal,
     trace,
+    protocol,
     prepareHint: request => {
       if (!hintEnabled) return undefined
       const id = request.sessionId === undefined ? undefined : SessionId(request.sessionId)
@@ -200,18 +211,24 @@ export function apply(ctx: Context, config: Config): void {
     resolveAttachments: () => ctx.get('attachments'),
     resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(attachments,
       hostPath => ctx.get('fs')?.processPathFromHostPath(hostPath), ref),
-    resolveAuth: authForConnection,
+    resolveAuth: async connection => {
+      const auth = await authForConnection(connection)
+      const scope = messagesHeaders.getStore()
+      if (scope) scope.headers = auth.headers
+      return auth
+    },
     discoverModels: route => Promise.resolve(options().models.map(model => catalogModelInfo(route, model))),
     prepareExtensions: hintEnabled
       ? agentHintPrepareExtensions({
           chained,
           streamLease: true,
+          protocol,
           trace,
           ...bridge === undefined ? {} : { bridge },
           ...cacheControl === undefined ? {} : { cacheControl },
         })
       : chained,
-  }, bridge, lifetime.signal)
+  }, bridge, lifetime.signal, protocol !== undefined)
   const registration = ctx.llm.registerAdapter([provider], adapter)
   let signature = ''
   const refresh = () => {

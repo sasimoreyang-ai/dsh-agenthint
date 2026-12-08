@@ -73,7 +73,7 @@ describe('built plugin on the stock Loader and services', () => {
       { id: 'llm', name: '@deepseek-ai/dsh-llm' },
       { id: 'hint', name: pathToFileURL(join(process.cwd(), 'lib/types/index.js')).href,
         config: { baseURL, apiKeyEnv: 'A', models: [{ id: 'fixture' }], thinking: 'disabled', transport: 'messages',
-          agentHint: { sessionControl: { retries: 0 } } } },
+          agentHint: { wireFormat: 'body', sessionControl: { retries: 0 } } } },
     ]
     await loader.root.update(entries)
     await loader.await()

@@ -2,12 +2,12 @@
 
 Adds a **DeepSeek (agent-hint)** provider to **DSH 0.2.2-rc.1**, with session hints and lifecycle controls. No DSH core edits. [中文文档](README.md).
 
-Current source: **0.6.0-rc.7 release candidate** on `fix/main-release-correctness-20261029`, based on the unsplit main branch. Retains rc.6 fixes and adds Chat block-end events and timely provisional tool deltas. The stock invariant and AgentLoop verify terminal validation before tool execution. The earlier rc.6 passed actual stock DSH browser acceptance with local fixture model HTTP; version-specific evidence is recorded below. No release tag/npm publication or node153 acceptance for this candidate yet.
+GitHub main defaults to the Base64URL JSON `X-Agent-Hint` header on Chat, Messages and lifecycle requests. LiteLLM must forward the header and Motor must decode manage requests before validating empty messages. Set `agentHint.wireFormat: body` for deployments using the earlier body protocol. Wire tests use stock DSH with a local HTTP fixture. Target gateway forwarding, engine cache operations and performance require deployment verification.
 
 ## Install
 
 ```sh
-dsh plugin --profile <your-profile> add 'github:sasimoreyang-ai/dsh-agenthint#fix/main-release-correctness-20261029'
+dsh plugin --profile <your-profile> add 'github:sasimoreyang-ai/dsh-agenthint#main'
 ```
 
 For acceptance, pin an audited commit. Alternatively run `npm ci`, `npm run check`, `npm pack`, then install the resulting absolute tarball path with `dsh plugin --profile <your-profile> add <tarball>`.
@@ -30,7 +30,7 @@ Each connected generation makes one read-only `available` RPC probe through the 
 
 Chat publishes usage when it has valid input and output counts and drops unusable optional counters. A complete answer can finish with usage still unknown. See [transport](docs/transport.md).
 
-Resume prefetch has a separate advisory wait of at most two seconds. Explicit transient HTTP resume rejections can retry within the control deadline. Full-stream leases keep mutations ordered with direct and prepared dispatch. If a mutation has an unknown outcome or outlasts the ordinary request's wait budget, that conversation uses full history without Hint for the lifetime of this plugin instance. Set `agentHint.sessionControl.continueWithoutHint: false` to require the strict barrier for an endpoint that depends on session caching.
+Resume prefetch has a separate advisory wait of at most two seconds. Explicit transient HTTP resume rejections can retry within the control deadline. Full-stream leases keep mutations ordered with direct and prepared dispatch. An unconfirmed pause or stop permits the next hinted turn. If compact has an unknown outcome or a cache mutation remains in flight or queued at the ordinary request's deadline, that conversation uses full history without Hint for the lifetime of this plugin instance. Set `agentHint.sessionControl.continueWithoutHint: false` to require the strict barrier for an endpoint that depends on session caching.
 
 Quarantine is in memory and does not survive reload/restart or coordinate multiple instances. Investigate the coordinator; use a new session ID to continue rather than treating restart as proof of completion. HTTP acceptance is not KV completion or backend fencing. See [reliability](docs/reliability.md).
 

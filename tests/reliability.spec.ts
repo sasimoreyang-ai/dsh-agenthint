@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
-import { ControlBarrierError, LifecycleBridge } from '../src/lifecycle-bridge.ts'
-import { SessionControlClient } from '../src/control-client.ts'
+import { ControlBarrierError, DEFAULT_PENDING_OP_AWAIT_MS, LifecycleBridge } from '../src/lifecycle-bridge.ts'
+import { DEFAULT_CONTROL_TIMEOUT_MS, SessionControlClient } from '../src/control-client.ts'
 import type { ControlResult } from '../src/control-client.ts'
 import { DeepSeekAdapter } from '@deepseek-ai/dsh-llm-deepseek'
 import { AgentHintAdapter } from '../src/adapter.ts'
@@ -207,13 +207,32 @@ describe('session mutation exclusion', () => {
     const release = await bridge.beginOrdinary(sid, 'm'); release()
     expect(send).toHaveBeenCalledTimes(1); bridge.dispose()
   })
-  it('retains an unknown stop quarantine across disposal and reopen', async () => {
+  it('allows the control timeout to settle before the default ordinary deadline', () => {
+    expect(DEFAULT_CONTROL_TIMEOUT_MS).toBe(60_000)
+    expect(DEFAULT_PENDING_OP_AWAIT_MS).toBe(65_000)
+  })
+  it('continues without reusing the cache while an overdue capacity edit is still in flight', async () => {
+    const gate = deferred<ControlResult>()
+    const bridge = new LifecycleBridge({ client: { send: () => gate.promise } as never,
+      pendingOpAwaitMs: 10, continueWithoutHint: true })
+    bridge.noteOrdinaryRequest(sid, 'm')
+    bridge.onSessionArchived(sid)
+    const release = await bridge.beginOrdinary(sid, 'm')
+    expect(bridge.shouldOmitHint(sid)).toBe(true)
+    gate.resolve({ status: 'unknown' }); release()
+    await bridge.awaitPendingOp(sid)
+    expect(bridge.shouldOmitHint(sid)).toBe(true)
+    bridge.dispose()
+  })
+  it('continues a reopened session with Hint after an unknown stop', async () => {
     const send = vi.fn().mockResolvedValue({ status: 'unknown' })
     const bridge = new LifecycleBridge({ client: { send } as unknown as SessionControlClient, pendingOpAwaitMs: 50 })
     bridge.noteOrdinaryRequest(sid, 'm'); bridge.onSessionDisposed(session()); await tick()
     bridge.onSessionCreated(session(true))
-    await expect(bridge.beginOrdinary(sid, 'm')).rejects.toBeInstanceOf(ControlBarrierError)
-    bridge.onSessionComposing(sid); expect(send).toHaveBeenCalledTimes(1); bridge.dispose()
+    const release = await bridge.beginOrdinary(sid, 'm')
+    expect(bridge.shouldOmitHint(sid)).toBe(false)
+    expect(send.mock.calls.map(call => call[0])).toEqual(['stop', 'resume'])
+    release(); bridge.dispose()
   })
   it('waits for all active streams before dispatching a queued mutation', async () => {
     const send = vi.fn().mockResolvedValue(accepted)

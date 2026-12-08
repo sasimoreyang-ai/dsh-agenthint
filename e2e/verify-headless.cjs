@@ -27,22 +27,23 @@ const captures = fs.readFileSync(capturesPath, 'utf8').trim().split('\n').filter
 check(captures.length >= 2, 'captured at least the ordinary and one background/control request', captures.length)
 
 // Split by what the plugin should have put on the wire.
-const hinted = captures.filter((r) => r.agent_hint !== undefined)
-const hintless = captures.filter((r) => r.agent_hint === undefined)
+check(captures.every(r => r.body?.agent_hint === undefined), 'no legacy body hint in header mode')
+const hinted = captures.filter((r) => r.header_hint !== undefined)
+const hintless = captures.filter((r) => r.header_hint === undefined)
 
 // --- 1. Every hint names the live session and never a stale one.
 for (const r of hinted) {
-  check(r.agent_hint.session_id === sessionId, 'hint.session_id equals the running session', String(r.agent_hint.session_id))
+  check(r.header_hint.session.session_id === sessionId, 'hint.session_id equals the running session', String(r.header_hint.session.session_id))
 }
 
 // --- 2. A root session must not claim a parent; subagent lineage is a different field.
 for (const r of hinted) {
-  check(r.agent_hint.parent_session_id === undefined, 'root session carries no parent_session_id')
+  check(r.header_hint.session.parent_session_id === undefined, 'root session carries no parent_session_id')
 }
 
 // --- 3. The ordinary request opens the session with `start`.
-const starts = hinted.filter((r) => r.agent_hint.session_control?.type === 'start')
-check(starts.length >= 1, 'the ordinary request carries session_control.type = start', starts.length)
+const starts = hinted.filter((r) => r.header_hint.session.state === 'start')
+check(starts.length >= 1, 'the ordinary request carries session.state = start', starts.length)
 for (const r of starts) {
   check(r.body?.stream === true, 'start rides the streaming chat request')
   check(Array.isArray(r.body?.messages) && r.body.messages.length > 0, 'start carries real messages')
@@ -53,13 +54,13 @@ for (const r of starts) {
 const titles = hintless.filter((r) => JSON.stringify(r.body?.messages ?? '').includes('Create a concise title'))
 check(titles.length >= 1, 'a harness-generated title request happened in this run', titles.length)
 for (const r of titles) {
-  check(r.agent_hint === undefined, 'the title request carries no agent_hint')
+  check(r.header_hint === undefined, 'the title request carries no agent_hint')
 }
 
 // --- 5. Control verbs ride the same route but are non-streaming and hint-bearing.
-const control = hinted.filter((r) => r.agent_hint.session_control !== undefined && r.agent_hint.session_control.type !== 'start')
+const control = hinted.filter((r) => r.header_hint.context_management?.manage_request === true)
 for (const r of control) {
-  check(r.body?.stream === false || r.body?.stream === undefined, `control ${r.agent_hint.session_control.type} is non-streaming`)
+  check(r.body?.stream === false || r.body?.stream === undefined, `control ${r.header_hint.session.state} is non-streaming`)
 }
 
 // --- 6. The terminal record is durable: exactly one per attempt, never the phases.
@@ -81,7 +82,7 @@ if (logPath === undefined) {
     check(d.phase === 'result', 'the durable record is the terminal phase', d.phase)
     check(d.sessionId === sessionId, 'the durable record names the session', d.sessionId)
     check(d.schemaVersion === 1, 'the durable record carries schemaVersion 1', d.schemaVersion)
-    check(d.hint.session_id === sessionId, 'the durable record repeats the wire hint', d.hint.session_id)
+    check(d.header?.session?.session_id === sessionId, 'the durable record repeats the header session ID')
     check(records[0].ignorable === true, 'the record is marked ignorable so other readers skip it')
     check(d === undefined || records[0].surfaceOp === undefined, 'the record carries no surfaceOp (never model-visible)')
     // Content hygiene: the record must not smuggle prompts, keys or tool arguments.

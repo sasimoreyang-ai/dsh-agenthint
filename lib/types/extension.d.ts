@@ -11,6 +11,7 @@
  * @module dsh-llm-agent-hint/extension
  */
 import type { DeepSeekLlmApiExtensionRequest, PreparedDeepSeekLlmApiExtensions } from '@deepseek-ai/dsh-deepseek-llm-api-extensions';
+import { HeaderProtocol } from './header-protocol.ts';
 import type { LifecycleBridge } from './lifecycle-bridge.ts';
 import type { AgentHintCacheControl } from './types.ts';
 import type { HintTrace } from './trace.ts';
@@ -20,6 +21,7 @@ export interface AgentHintExtensionOptions {
     chained: (request: DeepSeekLlmApiExtensionRequest) => Promise<PreparedDeepSeekLlmApiExtensions>;
     /** Lifecycle control plane; omission suppresses the automatic `start` declaration. */
     bridge?: LifecycleBridge | undefined;
+    protocol?: HeaderProtocol | undefined;
     /** The adapter has already acquired a full-stream lease and performed the barrier. */
     streamLease?: boolean;
     /** Static coordinator cache policy copied verbatim into every hint. */

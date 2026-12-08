@@ -2,12 +2,14 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { AgentStatus } from '@deepseek-ai/dsh-agent';
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
+import type { HeaderProtocol } from './header-protocol.ts';
 import type { SessionControlClient } from './control-client.ts';
 import { LlmError } from '@deepseek-ai/dsh-llm';
 export interface BridgeWarnSink {
     (message: string, error?: unknown): void;
 }
 export interface LifecycleBridgeOptions {
+    protocol?: HeaderProtocol | undefined;
     client: SessionControlClient;
     pendingOpAwaitMs: number;
     /** Let the registered transport use full history without the quarantined cache identity. */

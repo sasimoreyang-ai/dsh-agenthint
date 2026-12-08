@@ -1,4 +1,5 @@
 /** Bounded, non-authoritative adapter diagnostics; no prompts, credentials or raw errors. */
+import type { HeaderHint } from './header-protocol.ts'
 import { randomUUID } from 'node:crypto'
 import type { AgentHintWire } from './types.ts'
 import type { HintTraceRecord } from './trace-record.ts'
@@ -7,6 +8,7 @@ export interface HintTraceFacts {
   plane: HintTraceRecord['plane']
   transport: HintTraceRecord['transport']
   model: string
+  header?: HeaderHint | undefined
   hint: AgentHintWire
   attempt?: number
   requestId?: string
@@ -51,9 +53,11 @@ export class HintTrace {
     const hint: HintTraceRecord['hint'] = { session_id: text(facts.hint.session_id) }
     if (facts.hint.parent_session_id !== undefined) hint.parent_session_id = text(facts.hint.parent_session_id)
     if (facts.hint.session_control !== undefined) hint.session_control = { type: facts.hint.session_control.type }
-    if (facts.hint.cache_control !== undefined) hint.cache_control = { type: text(facts.hint.cache_control.type) }
+    const cache = facts.header ? facts.header.cache_control : facts.hint.cache_control
+    if (cache) hint.cache_control = { type: text(cache.type) }
     const base = { schemaVersion: 1 as const, requestId: facts.requestId ?? randomUUID(), sessionId: text(facts.hint.session_id),
-      plane: facts.plane, transport: facts.transport, model: text(facts.model), attempt: facts.attempt ?? 1, hint }
+      plane: facts.plane, transport: facts.transport, model: text(facts.model), attempt: facts.attempt ?? 1, hint,
+      ...(facts.header ? { header: facts.header } : {}) }
     let start = performance.now()
     this.emit({ ...base, time: new Date().toISOString(), phase,
       outcome: phase === 'prepared' ? 'prepared' : 'dispatching' })

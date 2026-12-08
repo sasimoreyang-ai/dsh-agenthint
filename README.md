@@ -2,20 +2,20 @@
 
 为 **DSH 0.2.2-rc.1** 增加 **DeepSeek (agent-hint)** 路由。普通请求携带会话 Hint，生命周期事件向兼容协调器发送控制请求。无需修改 DSH 核心。[English](README.en.md)
 
-当前代码：**0.6.0-rc.7 发行候选**，基于未拆分 main。保留 rc.6 的依赖、usage 和浏览器修复，补齐 Chat block-end，并及时交付工具增量。官方流检查与真实 AgentLoop 验证工具仅在完整有效的终态后执行。此前 rc.6 已通过真实 stock DSH 浏览器验收（模型 HTTP 为本地 fixture）；各版本证据见验证记录。尚未发布此版本 tag 或 npm 包；本候选的153实机/KV/性能验收尚未执行。
+当前 main 默认使用 Evan 的 `X-Agent-Hint` 协议。LiteLLM 需要向上游转发这个自定义请求头，Motor 需要在校验空 `messages` 前识别管理请求。已验证旧版 body 协议的部署可显式设置 `agentHint.wireFormat: body`。真实网关、引擎动作及性能需按目标版本验收。
 
 ## 安装
 
-从本修复分支安装（交付后可用；生产验收应固定到审核通过的 commit）：
+从 GitHub main 安装，生产验收时可将 main 换成审核过的提交 SHA。
 
 ```sh
-dsh plugin --profile <你的profile> add 'github:sasimoreyang-ai/dsh-agenthint#fix/main-release-correctness-20261029'
+dsh plugin --profile <你的profile> add 'github:sasimoreyang-ai/dsh-agenthint#main'
 ```
 
 也可以在源码目录 `npm ci && npm run check && npm pack`，再安装生成的 tarball：
 
 ```sh
-dsh plugin --profile <你的profile> add /绝对路径/sasimoreyang-ai-dsh-llm-agent-hint-0.6.0-rc.7.tgz
+dsh plugin --profile <你的profile> add /绝对路径/sasimoreyang-ai-dsh-llm-agent-hint-0.7.0-rc.1.tgz
 ```
 
 重启相应 DSH 实例，选择 **DeepSeek (agent-hint)** 并新建会话。插件不会自动切换已有会话的 provider。需要 Node `^22.19.0 || >=24`、pnpm 与 DSH **0.2.2-rc.1**。包内已包含构建产物；本包未发布 npm registry。
@@ -41,7 +41,7 @@ Chat 保留 system/developer/user/assistant/tool 角色、工具调用ID与结�
 
 ## 实际信号
 
-普通请求的 `agent_hint` 包含 `session_id`、已知时的 `parent_session_id`，以及显式设置的 `cache_control`。辅助 `purpose` 请求和匿名请求不带 Hint；插件不添加任务提示词。
+默认请求头包含 `session`、逐轮优先级和满足条件时的缓存 TTL 与消息偏移。首个请求声明 `start`，后续声明 `append`。控制请求携带明确的缓存操作。后台任务和匿名请求跳过 Hint。协议选择、参数和部署验收见[传输合同](docs/transport.md)。
 
 | 信号 | 触发条件 | 意图 |
 | --- | --- | --- |
@@ -62,7 +62,7 @@ Chat 只用有效的输入和输出计数更新用量，并丢弃无效的可选
 - resume 是 advisory：默认等待2秒后可继续普通推理。只重试明确的 HTTP 408/429/5xx，默认一次；明确失败后经过1秒冷却可以再次触发。
 - pause、compact 和 stop 各发一次。同会话的缓存变更与模型流按序执行。控制请求默认共享 60 秒总预算，普通请求等待变更队列的预算默认 65 秒。
 - 卸载取消尚未派发的队列与重试，并取消在途请求信号；不能撤回后端已经收到的操作。
-- 若缓存变更结果未知，或普通请求等到期限时变更尚未完成，当前插件实例隔离旧缓存标识，同一会话保留历史并继续发送普通推理请求。使用依赖会话缓存的自定义后端时，可将 `agentHint.sessionControl.continueWithoutHint` 设为 `false` 保留严格屏障。
+- pause/stop 的结果未知会告警，同一会话仍可携带 Hint。若 compact 结果未知，或普通请求等到期限时仍有缓存变更尚未完成，当前插件实例隔离旧缓存标识，同一会话保留历史并继续发送普通推理请求。使用依赖会话缓存的自定义后端时，可将 `agentHint.sessionControl.continueWithoutHint` 设为 `false` 保留严格屏障。
 
 隔离状态不持久化，也不提供跨实例 fencing。后端异步完成仍需后端完成确认/版本协议。详见 [可靠性与验收边界](docs/reliability.md)。
 

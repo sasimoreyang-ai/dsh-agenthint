@@ -15,6 +15,8 @@ import type {
   DeepSeekLlmApiExtensionRequest,
   PreparedDeepSeekLlmApiExtensions,
 } from '@deepseek-ai/dsh-deepseek-llm-api-extensions'
+import { HeaderProtocol, encodeHint } from './header-protocol.ts'
+import { messagesHeaders } from './adapter.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { buildAgentHint } from './agent-hint.ts'
 import type { LifecycleBridge } from './lifecycle-bridge.ts'
@@ -27,6 +29,7 @@ export interface AgentHintExtensionOptions {
   chained: (request: DeepSeekLlmApiExtensionRequest) => Promise<PreparedDeepSeekLlmApiExtensions>
   /** Lifecycle control plane; omission suppresses the automatic `start` declaration. */
   bridge?: LifecycleBridge | undefined
+  protocol?: HeaderProtocol | undefined
   /** The adapter has already acquired a full-stream lease and performed the barrier. */
   streamLease?: boolean
   /** Static coordinator cache policy copied verbatim into every hint. */
@@ -70,18 +73,31 @@ export function agentHintPrepareExtensions(
     })
     // The host registry offers one joint accept callback. Drop the whole
     // batch on collision so that it can never accept a field we removed.
-    const keepBase = !(Object.hasOwn(base.fields, 'agent_hint') && (omitHint || hint !== undefined))
-    const fields = { ...keepBase ? base.fields : {}, ...hint === undefined ? {} : { agent_hint: hint } }
+    const keepBase = !Object.hasOwn(base.fields, 'agent_hint') || (!options.protocol && !omitHint && hint === undefined)
+    const protocol = options.protocol
+    const fields = { ...keepBase ? base.fields : {}, ...protocol || hint === undefined ? {} : { agent_hint: hint } }
+    const headers = messagesHeaders.getStore()?.headers
+    // A retry prepares its own header from the actual serialized message array.
+    // Consume it on the next spread so subsequent Files API calls cannot inherit it.
+    if (headers) delete headers['x-agent-hint']
+    const prepared = headers && hint ? protocol?.ordinary(hint, request.body) : undefined
+    if (headers && prepared) {
+      const value = encodeHint(prepared.hint)
+      Object.defineProperty(headers, 'x-agent-hint', { enumerable: true, configurable: true,
+        get() { delete headers['x-agent-hint']; return value } })
+    }
     // The official Messages hook proves preparation and post-2xx acceptance,
     // but does not expose actual dispatch, HTTP status, or failed attempts.
-    const observation = hint === undefined ? undefined : options.trace?.begin({
-      plane: 'data', transport: 'messages', model, hint }, 'prepared')
+    const sentHint = hint && (!protocol || prepared) ? hint : undefined
+    const observation = sentHint === undefined ? undefined : options.trace?.begin({
+      plane: 'data', transport: 'messages', model, hint: sentHint, header: prepared?.hint }, 'prepared')
     return {
       fields,
       async accept() {
+        prepared?.accept()
         observation?.finish('accepted')
         if (keepBase) await base.accept()
-        if (bridge !== undefined && hint !== undefined) bridge.noteOrdinaryRequest(sessionId, model)
+        if (bridge !== undefined && sentHint !== undefined) bridge.noteOrdinaryRequest(sessionId, model)
       },
     }
   }

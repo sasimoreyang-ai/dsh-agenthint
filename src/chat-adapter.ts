@@ -6,6 +6,7 @@ import type { ContentBlock, FinishReason, GenerateOptions, LlmModelInfo, LlmReso
 import { catalogModelInfo, DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, DEFAULT_STREAM_IDLE_TIMEOUT_MS } from '@deepseek-ai/dsh-llm-deepseek'
 import type { DeepSeekConnectionOptions } from '@deepseek-ai/dsh-llm-deepseek'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
+import { HeaderProtocol, encodeHint } from './header-protocol.ts'
 import type { AgentHintWire } from './types.ts'
 import type { LifecycleBridge } from './lifecycle-bridge.ts'
 import type { HintTrace, HintTraceAttempt } from './trace.ts'
@@ -36,6 +37,7 @@ export interface ChatAdapterDependencies<C extends ChatConnectionOptions = ChatC
   providerName?: string
   /** Authentication must resolve from this exact connection, never current options(). */
   resolveAuth(connection: C): Promise<{ headers: Record<string, string> }>
+  protocol?: HeaderProtocol | undefined
   prepareHint?(request: ChatRequestFacts): AgentHintWire | undefined | Promise<AgentHintWire | undefined>
   onAccepted?(request: ChatRequestFacts): void
   bridge?: LifecycleBridge
@@ -362,9 +364,12 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
     let dispatched = false
     try {
       const hint = omitHint ? undefined : await abortable(Promise.resolve(this.dependencies.prepareHint?.(facts)), signal)
-      const body = buildBody(options, connection, hint)
-      if (hint !== undefined) observation = this.dependencies.trace?.begin({
-        plane: 'data', transport: 'chat', model: options.model, hint }, 'prepared')
+      const protocol = this.dependencies.protocol
+      const body = buildBody(options, connection, protocol ? undefined : hint)
+      const prepared = hint && protocol?.ordinary(hint, body)
+      if (hint && protocol && !prepared) omitHint = true
+      if (hint !== undefined && !omitHint) observation = this.dependencies.trace?.begin({
+        plane: 'data', transport: 'chat', model: options.model, hint, header: prepared?.hint }, 'prepared')
       const auth = await abortable(this.dependencies.resolveAuth(connection), signal)
       signal.throwIfAborted()
       // Another turn can isolate this cache while credentials are resolving.
@@ -378,7 +383,8 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
       observation?.dispatch()
       dispatched = true
       const response = await fetch(chatCompletionsURL(connection.baseURL), { method: 'POST', redirect: 'error', signal,
-        headers: { ...attributionHeaders(), 'content-type': 'application/json', accept: 'text/event-stream', ...auth.headers }, body: payload })
+        headers: { ...attributionHeaders(), 'content-type': 'application/json', accept: 'text/event-stream', ...auth.headers,
+          ...!omitHint && prepared ? { 'x-agent-hint': encodeHint(prepared.hint) } : {} }, body: payload })
       observation?.finish(response.ok ? 'accepted' : 'rejected', { httpStatus: response.status, dispatched: true })
       try {
         if (!response.ok) {
@@ -386,6 +392,7 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
           let raw: unknown; try { raw = JSON.parse(text) } catch { raw = undefined }
           throw providerError(raw, response.status, response.headers)
         }
+        if (!omitHint) prepared?.accept()
         if (options.purpose === undefined && !omitHint) this.dependencies.onAccepted?.(facts)
         yield* translate(sseEvents(response, signal, activity))
       } finally { await response.body?.cancel().catch(() => undefined) }

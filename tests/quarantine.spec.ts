@@ -56,6 +56,8 @@ describe('disposed-session quarantine', () => {
     try {
       bridge.noteOrdinaryRequest(SID, 'model-a')
       expect(bridge.facts(SID).firstOrdinarySent).toBe(true)
+      bridge.onSessionEvent(sessionOf(), { type: 'compaction/end', data: {} } as never)
+      await settle()
       bridge.onSessionDisposed(sessionOf())
       await bridge.awaitPendingOp(SID)
       expect(bridge.facts(SID).firstOrdinarySent).toBe(false)
@@ -75,6 +77,8 @@ describe('disposed-session quarantine', () => {
       for (let index = 0; index <= MAX_ISOLATED_CACHE_IDS; index++) {
         const id = SessionId(`retired-${index}`)
         bridge.noteOrdinaryRequest(id, 'model-a')
+        bridge.onSessionEvent(sessionOf(id), { type: 'compaction/end', data: {} } as never)
+        await settle()
         bridge.onSessionDisposed(sessionOf(id))
         await bridge.awaitPendingOp(id)
       }
@@ -99,6 +103,8 @@ describe('disposed-session quarantine', () => {
   it('keeps the state while a mutating outcome is unknown', async () => {
     const bridge = new LifecycleBridge({ client: unknownClient(), pendingOpAwaitMs: 50 })
     bridge.noteOrdinaryRequest(SID, 'model-a')
+    bridge.onSessionEvent(sessionOf(), { type: 'compaction/end', data: {} } as never)
+    await settle()
     bridge.onSessionDisposed(sessionOf())
     await settle()
     await expect(bridge.beginOrdinary(SID, 'model-a')).rejects.toBeInstanceOf(ControlBarrierError)
@@ -107,6 +113,8 @@ describe('disposed-session quarantine', () => {
   it('still refuses inference after the session is reopened', async () => {
     const bridge = new LifecycleBridge({ client: unknownClient(), pendingOpAwaitMs: 50 })
     bridge.noteOrdinaryRequest(SID, 'model-a')
+    bridge.onSessionEvent(sessionOf(), { type: 'compaction/end', data: {} } as never)
+    await settle()
     bridge.onSessionDisposed(sessionOf())
     await settle()
     bridge.onSessionCreated(sessionOf())
@@ -119,6 +127,8 @@ describe('disposed-session quarantine', () => {
       client: unknownClient(), pendingOpAwaitMs: 50, quarantineTtlMs: 0, warn,
     })
     bridge.noteOrdinaryRequest(SID, 'model-a')
+    bridge.onSessionEvent(sessionOf(), { type: 'compaction/end', data: {} } as never)
+    await settle()
     bridge.onSessionDisposed(sessionOf())
     await settle()
     await expect(bridge.beginOrdinary(SID, 'model-a')).rejects.toBeInstanceOf(ControlBarrierError)
@@ -137,6 +147,8 @@ describe('disposed-session quarantine', () => {
   it('keeps the quarantine until the TTL actually elapses', async () => {
     const bridge = new LifecycleBridge({ client: unknownClient(), pendingOpAwaitMs: 50 })
     bridge.noteOrdinaryRequest(SID, 'model-a')
+    bridge.onSessionEvent(sessionOf(), { type: 'compaction/end', data: {} } as never)
+    await settle()
     bridge.onSessionDisposed(sessionOf())
     await settle()
 
@@ -154,6 +166,8 @@ describe('disposed-session quarantine', () => {
       client: unknownClient(), pendingOpAwaitMs: 50, quarantineTtlMs: 0,
     })
     bridge.noteOrdinaryRequest(SID, 'model-a')
+    bridge.onSessionEvent(sessionOf(), { type: 'compaction/end', data: {} } as never)
+    await settle()
     bridge.onSessionDisposed(sessionOf())
     await settle()
 
@@ -174,6 +188,8 @@ describe('disposed-session quarantine', () => {
     bridge.noteOrdinaryRequest(SID, 'model-a')
     // Lease taken before the state turns unsafe; it must keep the sweep away.
     const release = await bridge.beginOrdinary(SID, 'model-a')
+    bridge.onSessionEvent(sessionOf(), { type: 'compaction/end', data: {} } as never)
+    await settle()
     bridge.onSessionDisposed(sessionOf())
     await settle()
 

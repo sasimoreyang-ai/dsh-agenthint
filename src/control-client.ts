@@ -1,4 +1,5 @@
 /** Bounded advisory control transport. HTTP acceptance is not KV completion. */
+import { encodeHint, type HeaderHint } from './header-protocol.ts'
 import { attributionHeaders } from '@deepseek-ai/dsh-llm'
 import type { SessionControlVerb } from './types.ts'
 import type { HintTrace, HintTraceAttempt } from './trace.ts'
@@ -57,7 +58,7 @@ export class SessionControlClient {
 
   /** No automatic retry of mutating verbs or ambiguous network outcomes. */
   async send(verb: SessionControlVerb, sessionId: string, model?: string, signal?: AbortSignal,
-    canSend: () => boolean = () => true): Promise<ControlResult> {
+    canSend: () => boolean = () => true, headerHint?: HeaderHint): Promise<ControlResult> {
     const cancelled = (): ControlResult => ({ status: 'cancelled', dispatched: false })
     if (verb === 'start') {
       if (signal?.aborted || !canSend()) return cancelled()
@@ -65,7 +66,7 @@ export class SessionControlClient {
       return { status: 'failed', retryable: false }
     }
     const hint = { session_id: sessionId, session_control: { type: verb } }
-    const facts = { plane: 'control' as const, transport: 'chat' as const, model: model ?? this.options.model, hint }
+    const facts = { plane: 'control' as const, transport: 'chat' as const, model: model ?? this.options.model, hint, header: headerHint }
     let observation = this.options.trace?.begin(facts, 'prepared')
     const cancel = () => { observation?.finish('cancelled', { dispatched: false }); return cancelled() }
     if (signal?.aborted || !canSend()) return cancel()
@@ -85,7 +86,8 @@ export class SessionControlClient {
     }
     if (signal?.aborted || !canSend()) return cancel()
     const body = JSON.stringify({ model: model ?? this.options.model, messages: [], stream: false,
-      agent_hint: hint })
+      ...headerHint ? {} : { agent_hint: hint } })
+    const encoded = headerHint && encodeHint(headerHint)
     let previousFailure: ControlResult = { status: 'failed', retryable: false }
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted || !canSend()) return cancel()
@@ -95,7 +97,7 @@ export class SessionControlClient {
       }
       if (attempt > 0) observation = this.options.trace?.begin({ ...facts,
         ...observation?.requestId === undefined ? {} : { requestId: observation.requestId }, attempt: attempt + 1 }, 'prepared')
-      const result = await this.attempt(body, verb, connection, deadline, signal, observation)
+      const result = await this.attempt(body, encoded, verb, connection, deadline, signal, observation)
       if (result.status !== 'accepted') this.options.warn?.(
         `llm-agent-hint: session_control ${verb} for ${sessionId}: ${result.status}`
         + ('httpStatus' in result ? ` HTTP ${result.httpStatus}` : ''))
@@ -108,7 +110,7 @@ export class SessionControlClient {
     }
   }
 
-  private async attempt(body: string, verb: SessionControlVerb,
+  private async attempt(body: string, encoded: string | undefined, verb: SessionControlVerb,
     connection: ControlConnection, deadline: AbortSignal, signal?: AbortSignal, observation?: HintTraceAttempt): Promise<ControlResult> {
     let httpStatus: number | undefined
     try {
@@ -118,7 +120,7 @@ export class SessionControlClient {
       const response = await abortable(fetch(connection.endpoint, {
         method: 'POST', redirect: 'error',
         headers: { ...key === undefined ? {} : { [header]: header === 'authorization' ? `Bearer ${key}` : key },
-          'content-type': 'application/json', ...attributionHeaders() },
+          'content-type': 'application/json', ...attributionHeaders(), ...encoded ? { 'x-agent-hint': encoded } : {} },
         body, signal: deadline,
       }), deadline)
       httpStatus = response.status

@@ -12,3 +12,7 @@ guards, lifecycle deduplication and regression/integration tests.
 
 This is a community project, not an official DeepSeek npm package or a
 MindIE-Motor distribution.
+
+The X-Agent-Hint wire contract and dynamic scheduling policy follow
+evan7ang/dsh-agent-hints at commit 95a4637c4e7abed1f314e7e29c36e21628d2a31c.
+The integration in this repository is an independent implementation.

@@ -2,6 +2,28 @@
 
 0.6.0-rc.1默认Chat。选用哪条协议应由目标后端的字段转发与控制支持决定，不能只靠搜索一个字段名判断全部链路正确。
 
+## LiteLLM 与 Motor
+
+```yaml
+llm-agent-hint:
+  baseURL: http://<litellm-host>:8100
+  apiKeyEnv: MODEL_API_KEY
+  agentHint:
+    wireFormat: header
+    priority: dynamic
+    cachePolicy: dynamic
+```
+
+将 `<litellm-host>` 替换为 DSH 容器可访问的网关主机。默认 `header` 将 UTF-8 JSON 编成无填充 Base64URL 放进 `X-Agent-Hint`。旧 Motor 可用 `body` 模式接收原有 `agent_hint` 与静态 `cacheControl`。两种模式每次只发送一种表示。网关应仅向指定 Motor 转发该请求头。
+
+- 普通请求携带 `session_id`、`state`、`call_index`、`epoch`。父 ID 必须来自 DSH 明确记录的历史分叉。每次成功压缩递增 epoch，compact 驱逐压缩前的 epoch。
+- 用户回合首步优先级为 3（user_waiting），工具续步为 1（critical_path）。动态缓存的 TTL 为最近一次响应结束到下次调用间隔的两倍，限制为 60–3600 秒，缺少样本时取 600 秒。消息偏移取实际 wire 消息数组长度。短前缀、压缩改写后的请求、模型或工具名集合变更时跳过缓存声明。
+- `priority: omit` 与 `cachePolicy: omit` 可分别关闭两类调度提示用于 A/B 对照。后台请求、匿名请求及默认回退中的会话均不发 Hint。
+- 控制请求发送 `messages: []`、`stream: false` 和 `context_management.manage_request: true`。pause 请求 offload，resume 请求 prefetch，stop 和 compact 请求 evict。Motor 需要在推理前处理这些动作。
+- 验收时，用同一新会话的 ID 比对插件 trace 的 `header` 和引擎日志。先核对 start/append，再触发 pause/resume，核对执行端的 offload/prefetch 结果。插件收到 HTTP 200 只证明请求被接受。
+
+[上游协议设计](https://github.com/evan7ang/dsh-agent-hints/blob/95a4637/docs/design/20261125-01-merged-header-protocol.md)
+
 ## 端点
 
 Chat的数据和控制共用URL规范化：根地址补`/v1/chat/completions`，已有`/v1`不重复。Messages使用官方适配器的数据面，控制仍走Chat入口。

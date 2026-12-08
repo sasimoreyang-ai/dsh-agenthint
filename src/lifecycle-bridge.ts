@@ -4,12 +4,14 @@ import type { AgentStatus } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-compaction/types'
 import type {} from './host-events.ts'
+import type { HeaderProtocol } from './header-protocol.ts'
 import type { ControlResult, SessionControlClient } from './control-client.ts'
 import type { SessionControlVerb } from './types.ts'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 
 export interface BridgeWarnSink { (message: string, error?: unknown): void }
 export interface LifecycleBridgeOptions {
+  protocol?: HeaderProtocol | undefined
   client: SessionControlClient
   pendingOpAwaitMs: number
   /** Let the registered transport use full history without the quarantined cache identity. */
@@ -145,6 +147,8 @@ export class LifecycleBridge {
         if (state.pendingOp === undefined || (state.mutations === 0 && prefetchExpired)) return ready(state)
         if (mutationExpired) {
           if (!this.options.continueWithoutHint) throw new ControlBarrierError()
+          // A locally outstanding edit can still race a new hinted stream.
+          // Once a pause/stop has settled, its uncertain result alone is harmless.
           this.quarantine(id, state, 'cache control still pending at the ordinary-request deadline')
           return ready()
         }
@@ -235,7 +239,7 @@ export class LifecycleBridge {
   onSessionEvent(session: Session, event: SessionEvent): void {
     if (event.type !== 'compaction/end' || event.data.error !== undefined) return
     const state = this.states.get(String(session.id))
-    if (state?.lastModel !== undefined) this.track(String(session.id), 'compact', state.lastModel)
+    if (state?.lastModel !== undefined) this.track(String(session.id), 'compact', state.lastModel, session)
   }
   onSessionDisposed(session: Session): void {
     const id = String(session.id), state = this.states.get(id)
@@ -243,7 +247,7 @@ export class LifecycleBridge {
     if (!this.options.continueWithoutHint) this.sweepQuarantine()
     if (state === undefined || (state.lastModel === undefined && !state.unsafe)) { this.states.delete(id); return }
     const incarnation = state.incarnation
-    const pending = state.archived ? state.pendingOp ?? Promise.resolve() : this.track(id, 'stop', state.lastModel)
+    const pending = state.archived ? state.pendingOp ?? Promise.resolve() : this.track(id, 'stop', state.lastModel, session)
     void pending.then(() => {
       if (this.states.get(id) !== state || state.incarnation !== incarnation || state.active > 0) return
       if (!state.unsafe) { this.states.delete(id); return }
@@ -307,22 +311,28 @@ export class LifecycleBridge {
     }
     return state
   }
-  private track(id: string, verb: SessionControlVerb, model?: string): Promise<void> {
+  private track(id: string, verb: Exclude<SessionControlVerb, 'start'>, model?: string, session?: Session): Promise<void> {
     if (this.disposed || this.isIsolated(id)) return Promise.resolve()
     const state = this.state(id), generation = state.generation
     const resumeAttempt = state.resumeAttempt
     const mutating = verb !== 'resume'
-    if (mutating) state.mutations++
     const canSend = () => !this.disposed && !this.isIsolated(id) && !state.unsafe && state.generation === generation
+    // Capture the epoch with the event. Dispatch may wait behind another rewrite.
+    const parent = this.shouldOmitHint(state.parentSessionId) ? undefined : state.parentSessionId
+    const header = this.options.protocol?.manage(id, verb, parent, session)
+    if (this.options.protocol && !header) return Promise.resolve()
+    if (mutating) state.mutations++
     const dispatch = () => canSend()
-      ? this.options.client.send(verb, id, model, this.signal, canSend)
+      ? this.options.client.send(verb, id, model, this.signal, canSend, header)
       : Promise.resolve<ControlResult>({ status: 'cancelled', dispatched: false })
     const dependencies = [state.pendingOp, state.dataIdle].filter(value => value !== undefined)
     const promise = dependencies.length === 0 ? dispatch() : Promise.all(dependencies).then(dispatch)
     const tracked = promise.then(result => {
-      if (mutating && (result.status === 'unknown' || (result.status === 'cancelled' && result.dispatched))) {
-        this.quarantine(id, state, 'cache mutation unconfirmed')
-      }
+      const unconfirmed = result.status === 'unknown' || (result.status === 'cancelled' && result.dispatched)
+      // Offload and eviction on pause/stop affect residency. A later ordinary
+      // request can rebuild the prefix. Compact changes the context epoch.
+      if (unconfirmed && verb === 'compact') this.quarantine(id, state, 'compaction unconfirmed')
+      else if (unconfirmed) this.options.warn?.(`llm-agent-hint: ${verb} outcome unconfirmed for ${id}; continuing`)
       // A prefetch can fail after the advisory barrier already let data start.
       // Its own attempt identity, rather than the data generation, owns recovery.
       if (verb === 'resume' && state.resumeAttempt === resumeAttempt
@@ -331,7 +341,7 @@ export class LifecycleBridge {
         state.nextResumeAt = Date.now() + 1000
       }
     }).catch(error => {
-      if (mutating) this.quarantine(id, state, 'cache mutation unconfirmed')
+      if (verb === 'compact') this.quarantine(id, state, 'compaction unconfirmed')
       this.options.warn?.('llm-agent-hint: control operation failed', error)
     }).finally(() => {
       if (mutating) state.mutations--

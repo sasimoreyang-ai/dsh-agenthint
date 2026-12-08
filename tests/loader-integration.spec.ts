@@ -13,11 +13,12 @@ import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 // Only the model HTTP endpoint and the secret store are fixtures.
 describe('stock DSH loader and HTTP integration', () => {
   const ctx = new Context()
-  const requests: { path: string; body: any; authorization: string | undefined; key: string | undefined }[] = []
+  const requests: { path: string; body: any; hint?: any; authorization: string | undefined; key: string | undefined }[] = []
   const server = createServer(async (req, res) => {
     let text = ''; for await (const chunk of req) text += chunk
     const body = JSON.parse(text)
-    requests.push({ path: req.url!, body, authorization: req.headers.authorization, key: req.headers['x-api-key'] as string | undefined })
+    const raw = req.headers['x-agent-hint'] as string | undefined
+    requests.push({ hint: raw && JSON.parse(Buffer.from(raw, 'base64url').toString()), path: req.url!, body, authorization: req.headers.authorization, key: req.headers['x-api-key'] as string | undefined })
     if (req.url!.endsWith('/chat/completions')) { res.end('{}'); return }
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     const events = [
@@ -70,8 +71,29 @@ describe('stock DSH loader and HTTP integration', () => {
   it('inherits endpoint, generation parameters and the source credential header', async () => {
     const request = await run()
     expect(request).toMatchObject({ path: '/v1/messages', key: 'fixture-only-secret', authorization: undefined,
-      body: { max_tokens: 64, thinking: { type: 'disabled' }, agent_hint: { session_id: 'loader-fixture' } } })
+      body: { max_tokens: 64, thinking: { type: 'disabled' } }, hint: { session: { session_id: 'loader-fixture' } } })
+    expect(request.body).not.toHaveProperty('agent_hint')
     expect(await ctx.llm.listModels('deepseek-agent-hint')).toMatchObject([{ id: 'fixture' }])
+  })
+  it('isolates concurrent Messages headers and uses the serialized message count', async () => {
+    const before = requests.length
+    const ids = ['parallel-a', 'parallel-b']
+    for (const id of ids) ctx.sessions.create(SessionId(id))
+    await Promise.all(ids.map(async id => {
+      const chunks = []
+      for await (const chunk of ctx.llm.stream({ provider: 'deepseek-agent-hint', model: 'fixture', sessionId: SessionId(id),
+        system: 'system', messages: [{ role: 'user', content: [{ type: 'text', text: id.repeat(128) }] }] })) chunks.push(chunk)
+      expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+    }))
+    const data = requests.slice(before).filter(r => r.path.endsWith('/messages'))
+    expect(data).toHaveLength(2)
+    for (const r of data) {
+      const id = r.hint.session.session_id
+      expect(ids).toContain(id)
+      expect(JSON.stringify(r.body.messages)).toContain(id.repeat(128))
+      expect(r.hint.cache_control.msg_offset).toBe(r.body.messages.length)
+      expect(r.body).not.toHaveProperty('agent_hint')
+    }
   })
   it('tracks source default models and subsequent volatile endpoint/catalog updates', async () => {
     delete source.models; await update()

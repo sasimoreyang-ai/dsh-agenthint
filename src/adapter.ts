@@ -1,11 +1,16 @@
 /** Keep the session's mutation exclusion lease for the entire model stream. */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { DeepSeekAdapter } from '@deepseek-ai/dsh-llm-deepseek'
 import type { DeepSeekAdapterOptions, DeepSeekConnectionOptions } from '@deepseek-ai/dsh-llm-deepseek'
 import type { GenerateOptions, StreamChunk, PreparedAdapterCall } from '@deepseek-ai/dsh-llm'
 import type { LifecycleBridge } from './lifecycle-bridge.ts'
 
+// rc.1 resolves auth before serializing Messages, then spreads these same
+// headers after prepareExtensions. Each iterator owns a separate header object.
+export const messagesHeaders = new AsyncLocalStorage<{ headers?: Record<string, string> }>()
+
 export class AgentHintAdapter<C extends DeepSeekConnectionOptions> extends DeepSeekAdapter<C> {
-  constructor(dependencies: DeepSeekAdapterOptions<C>, private readonly bridge?: LifecycleBridge, private readonly lifetime?: AbortSignal) { super(dependencies) }
+  constructor(dependencies: DeepSeekAdapterOptions<C>, private readonly bridge?: LifecycleBridge, private readonly lifetime?: AbortSignal, private readonly useHeader = false) { super(dependencies) }
   override async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall> {
     const prepared = await super.prepareCall(provider, model, signal)
     // `PreparedAdapterCall.stream` is not purpose-generic, while this adapter accepts any
@@ -21,6 +26,18 @@ export class AgentHintAdapter<C extends DeepSeekConnectionOptions> extends DeepS
     const signal = signals.length ? AbortSignal.any(signals) : undefined
     signal?.throwIfAborted()
     const release = options.purpose === undefined ? await bridge?.beginOrdinary(options.sessionId, options.model, signal) : undefined
-    try { yield* stream({ ...options, signal }) } finally { release?.() }
+    try {
+      const source = stream({ ...options, signal })
+      if (!this.useHeader) { yield* source; return }
+      const scope = {}
+      const iterator = source[Symbol.asyncIterator]()
+      try {
+        while (true) {
+          const result = await messagesHeaders.run(scope, () => iterator.next())
+          if (result.done) return
+          yield result.value
+        }
+      } finally { await messagesHeaders.run(scope, () => iterator.return?.()) }
+    } finally { release?.() }
   }
 }
