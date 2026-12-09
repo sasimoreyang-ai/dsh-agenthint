@@ -72,7 +72,7 @@ node "$repo/e2e/verify-headless.cjs" "$stage/captures.jsonl" "$DSH_HOME" "$sid"
 ```
 decoded header.session.state = start  (ordinary request)
 no X-Agent-Hint header               (title request)
-decoded header.session.state = stop   (manage request with an evict edit)
+body.agent_hint.session_control.type = stop  (manage request when emitted before exit)
 ```
 
 and one `plugin:mindagent-dsh-llm-agent-hint/trace` event in the Session log

@@ -8,17 +8,19 @@ interface CacheHint {
     ttl_s: number;
     msg_offset: number;
 }
+interface PriorityHint {
+    level: 1 | 3;
+    reason: 'critical_path' | 'user_waiting';
+}
 export interface HeaderHint {
     session: Position & {
         session_id: string;
         parent_session_id?: string;
         state: State;
     };
+    priority?: PriorityHint;
     priority_control?: {
-        priority: {
-            level: 1 | 3;
-            reason: 'critical_path' | 'user_waiting';
-        };
+        priority: PriorityHint;
     };
     cache_control?: CacheHint;
     context_management?: {

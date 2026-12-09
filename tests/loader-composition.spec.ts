@@ -22,13 +22,14 @@ afterEach(async () => {
 })
 
 describe('built plugin on the stock Loader and services', () => {
-  it('sends start/pause/resume/compact/stop through real transports without core events', async () => {
+  it.each(['body', 'motor'] as const)('sends start/pause/resume/compact/stop in %s mode through real transports', async wireFormat => {
     vi.stubEnv('DSH_HOME', await mkdtemp(join(tmpdir(), 'dsh-agenthint-test-')))
-    const requests: { path: string; key?: string; body: Record<string, any> }[] = []
+    const requests: { path: string; key?: string; body: Record<string, any>; header?: string }[] = []
     server = createServer(async (req, res) => {
       const chunks = []; for await (const chunk of req) chunks.push(chunk)
       const body = JSON.parse(Buffer.concat(chunks).toString())
-      requests.push({ path: req.url!, key: req.headers.authorization, body })
+      requests.push({ path: req.url!, key: req.headers.authorization, body,
+        header: req.headers['x-agent-hint'] as string | undefined })
       if (req.url?.endsWith('/v1/chat/completions')) {
         res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}'); return
       }
@@ -73,7 +74,7 @@ describe('built plugin on the stock Loader and services', () => {
       { id: 'llm', name: '@deepseek-ai/dsh-llm' },
       { id: 'hint', name: pathToFileURL(join(process.cwd(), 'lib/types/index.js')).href,
         config: { baseURL, apiKeyEnv: 'A', models: [{ id: 'fixture' }], thinking: 'disabled', transport: 'messages',
-          agentHint: { wireFormat: 'body', sessionControl: { retries: 0 } } } },
+          agentHint: { wireFormat, sessionControl: { retries: 0 } } } },
     ]
     await loader.root.update(entries)
     await loader.await()
@@ -101,12 +102,22 @@ describe('built plugin on the stock Loader and services', () => {
     expect(durable.archivedSessionIds).toContain(a.id)
     await vi.waitFor(() => expect(requests.some(r => r.body.agent_hint?.session_id === a.id && r.body.agent_hint?.session_control?.type === 'stop')).toBe(true))
     const data = requests.filter(r => r.path === '/v1/messages')
-    expect(data[0].body.agent_hint).toEqual({ session_id: a.id, session_control: { type: 'start' } })
-    expect(data[2].body.agent_hint).toEqual({ session_id: a.id })
+    if (wireFormat === 'motor') {
+      const hints = [data[0], data[2]].map(request => JSON.parse(Buffer.from(request.header!, 'base64url').toString('utf8')))
+      expect(hints[0]).toMatchObject({ session: { session_id: a.id, state: 'start' },
+        priority: { level: 3, reason: 'user_waiting' } })
+      expect(hints[1]).toMatchObject({ session: { session_id: a.id, state: 'append' } })
+      expect(data.every(request => request.body.agent_hint === undefined)).toBe(true)
+    } else {
+      expect(data[0].body.agent_hint).toEqual({ session_id: a.id, session_control: { type: 'start' } })
+      expect(data[2].body.agent_hint).toEqual({ session_id: a.id })
+      expect(data.every(request => request.header === undefined)).toBe(true)
+    }
     expect(data[3].body.agent_hint).toBeUndefined()
+    expect(data[3].header).toBeUndefined()
     const controls = requests.filter(r => r.path === '/v1/chat/completions')
     expect(controls.filter(r => r.body.agent_hint.session_control.type === 'resume')).toHaveLength(1)
-    expect(controls.every(r => r.body.messages.length === 0)).toBe(true)
+    expect(controls.every(r => r.body.messages.length === 0 && r.header === undefined)).toBe(true)
     // Public registry operations queued concurrently must preserve both transitions.
     await ctx.workspaceRegistry.unarchiveSession(a.id)
     await Promise.all([ctx.workspaceRegistry.archiveSession(a.id), ctx.workspaceRegistry.unarchiveSession(a.id)])

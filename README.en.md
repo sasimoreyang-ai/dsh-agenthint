@@ -2,7 +2,7 @@
 
 Adds a **DeepSeek (agent-hint)** provider to **DSH 0.2.2-rc.1**, with session hints and lifecycle controls. No DSH core edits. [中文文档](README.md).
 
-GitHub main defaults to the Base64URL JSON `X-Agent-Hint` header on Chat, Messages and lifecycle requests. LiteLLM must forward the header and Motor must decode manage requests before validating empty messages. Set `agentHint.wireFormat: body` for deployments using the earlier body protocol. Wire tests use stock DSH with a local HTTP fixture. Target gateway forwarding, engine cache operations and performance require deployment verification.
+GitHub main defaults to `agentHint.wireFormat: motor`. Chat and Messages put scheduling data in the Base64URL JSON `X-Agent-Hint` header. Lifecycle requests carry `agent_hint.session_control` in the JSON body. LiteLLM must forward the header to Motor for data-plane hints. Use `agentHint.wireFormat: body` for body-only deployments or `header` for consumers that support header-based lifecycle management. Wire tests use stock DSH with a local HTTP fixture. Target gateway forwarding, engine cache operations and performance require deployment verification.
 
 ## Install
 

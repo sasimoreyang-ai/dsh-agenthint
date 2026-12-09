@@ -55,7 +55,7 @@ export interface AgentHintConfig {
         maxRecords: number;
         writeToSession: boolean;
     };
-    wireFormat?: 'header' | 'body';
+    wireFormat?: 'motor' | 'header' | 'body';
     priority?: 'dynamic' | 'omit';
     cachePolicy?: 'dynamic' | 'omit';
     /** Static coordinator cache policy copied verbatim into every hint. */
@@ -84,7 +84,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     provider: z<string, string, "defined">;
     transport: z<"chat" | "messages", "chat" | "messages", "defined">;
     agentHint: z<Schemastery.ObjectS<NoInfer<{
-        wireFormat: z<"header" | "body", "header" | "body", "defined">;
+        wireFormat: z<"motor" | "header" | "body", "motor" | "header" | "body", "defined">;
         priority: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         cachePolicy: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         enabled: z<boolean, boolean, "defined">;
@@ -120,7 +120,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             retries: z<number, number, "defined">;
         }>>, "plain">;
     }>>, Schemastery.ObjectT<NoInfer<{
-        wireFormat: z<"header" | "body", "header" | "body", "defined">;
+        wireFormat: z<"motor" | "header" | "body", "motor" | "header" | "body", "defined">;
         priority: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         cachePolicy: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         enabled: z<boolean, boolean, "defined">;
@@ -180,7 +180,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     provider: z<string, string, "defined">;
     transport: z<"chat" | "messages", "chat" | "messages", "defined">;
     agentHint: z<Schemastery.ObjectS<NoInfer<{
-        wireFormat: z<"header" | "body", "header" | "body", "defined">;
+        wireFormat: z<"motor" | "header" | "body", "motor" | "header" | "body", "defined">;
         priority: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         cachePolicy: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         enabled: z<boolean, boolean, "defined">;
@@ -216,7 +216,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             retries: z<number, number, "defined">;
         }>>, "plain">;
     }>>, Schemastery.ObjectT<NoInfer<{
-        wireFormat: z<"header" | "body", "header" | "body", "defined">;
+        wireFormat: z<"motor" | "header" | "body", "motor" | "header" | "body", "defined">;
         priority: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         cachePolicy: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         enabled: z<boolean, boolean, "defined">;

@@ -2,7 +2,7 @@
 
 为 **DSH 0.2.2-rc.1** 增加 **DeepSeek (agent-hint)** 路由。普通请求携带会话 Hint，生命周期事件向兼容协调器发送控制请求。无需修改 DSH 核心。[English](README.en.md)
 
-当前 main 默认使用 Evan 的 `X-Agent-Hint` 协议。LiteLLM 需要向上游转发这个自定义请求头，Motor 需要在校验空 `messages` 前识别管理请求。已验证旧版 body 协议的部署可显式设置 `agentHint.wireFormat: body`。真实网关、引擎动作及性能需按目标版本验收。
+当前 main 默认使用 `agentHint.wireFormat: motor`。普通推理通过 `X-Agent-Hint` 传递调度信息，控制请求通过 JSON body 的 `agent_hint.session_control` 发送。LiteLLM 需要向目标 Motor 转发该请求头。依赖旧版 body 协议的部署可以显式设置 `agentHint.wireFormat: body`。真实网关、引擎动作及性能需按目标版本验收。
 
 ## 安装
 

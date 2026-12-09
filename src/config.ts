@@ -60,7 +60,7 @@ export interface AgentHintConfig {
   enabled: boolean
   /** Bounded, content-free Host trace, a separate Web download, and an optional Session-log mirror. */
   trace?: { enabled: boolean; maxRecords: number; writeToSession: boolean }
-  wireFormat?: 'header' | 'body'
+  wireFormat?: 'motor' | 'header' | 'body'
   priority?: 'dynamic' | 'omit'
   cachePolicy?: 'dynamic' | 'omit'
   /** Static coordinator cache policy copied verbatim into every hint. */
@@ -97,7 +97,7 @@ export const Config = z.object({
   provider: z.string().default(DEFAULT_PROVIDER),
   transport: z.union(['chat', 'messages']).default('chat'),
   agentHint: z.object({
-    wireFormat: z.union(['header', 'body']).default('header'),
+    wireFormat: z.union(['motor', 'header', 'body']).default('motor'),
     priority: z.union(['dynamic', 'omit']).default('dynamic'),
     cachePolicy: z.union(['dynamic', 'omit']).default('dynamic'),
     enabled: z.boolean().default(true),

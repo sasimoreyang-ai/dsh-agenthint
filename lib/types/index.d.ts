@@ -1,7 +1,7 @@
 /**
  * Register the Chat or Messages route for MindIE-Motor. Ordinary requests
  * carry identity and scheduling metadata. Manage requests carry cache edits.
- * The default wire format is X-Agent-Hint; body mode supports older engines.
+ * The default Motor format uses X-Agent-Hint for data and body hints for controls.
  *
  * The endpoint and model catalog fall back to the sibling DeepSeek route, so an
  * operator using a compatible backend avoids duplicate configuration. Messages

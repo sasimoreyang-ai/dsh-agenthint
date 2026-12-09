@@ -27,8 +27,9 @@ export declare class HeaderProtocol {
     private readonly sessionOf;
     private readonly priority;
     private readonly cache;
+    private readonly format;
     private readonly signatures;
-    constructor(sessionOf: (id: string) => Session | undefined, priority?: boolean, cache?: boolean);
+    constructor(sessionOf: (id: string) => Session | undefined, priority?: boolean, cache?: boolean, format?: 'motor' | 'header');
     readPosition?: (session: Session) => Counters;
     private readonly observed;
     created(session: Session): void;

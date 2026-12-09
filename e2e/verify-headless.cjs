@@ -27,7 +27,8 @@ const captures = fs.readFileSync(capturesPath, 'utf8').trim().split('\n').filter
 check(captures.length >= 2, 'captured at least the ordinary and one background/control request', captures.length)
 
 // Split by what the plugin should have put on the wire.
-check(captures.every(r => r.body?.agent_hint === undefined), 'no legacy body hint in header mode')
+check(captures.filter(r => r.body?.stream === true).every(r => r.body.agent_hint === undefined),
+  'ordinary requests carry no body hint in Motor mode')
 const hinted = captures.filter((r) => r.header_hint !== undefined)
 const hintless = captures.filter((r) => r.header_hint === undefined)
 
@@ -58,9 +59,12 @@ for (const r of titles) {
 }
 
 // --- 5. Control verbs ride the same route but are non-streaming and hint-bearing.
-const control = hinted.filter((r) => r.header_hint.context_management?.manage_request === true)
+const control = captures.filter(r => r.body?.agent_hint?.session_control !== undefined)
 for (const r of control) {
-  check(r.body?.stream === false || r.body?.stream === undefined, `control ${r.header_hint.session.state} is non-streaming`)
+  const hint = r.body.agent_hint
+  check(r.header_hint === undefined, 'Motor control carries its hint only in the body')
+  check(hint.session_id === sessionId, 'Motor control uses the running session ID')
+  check(r.body.stream === false && r.body.messages.length === 0, `control ${hint.session_control.type} is non-streaming with empty messages`)
 }
 
 // --- 6. The terminal record is durable: exactly one per attempt, never the phases.

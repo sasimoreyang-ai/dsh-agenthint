@@ -1,9 +1,11 @@
 type State = 'start' | 'append' | 'pause' | 'resume' | 'stop' | 'compact'
 interface Position { call_index: number; epoch: number }
 interface CacheHint { type: 'ephemeral'; ttl_s: number; msg_offset: number }
+interface PriorityHint { level: 1 | 3; reason: 'critical_path' | 'user_waiting' }
 export interface HeaderHint {
   session: Position & { session_id: string; parent_session_id?: string; state: State }
-  priority_control?: { priority: { level: 1 | 3; reason: 'critical_path' | 'user_waiting' } }
+  priority?: PriorityHint
+  priority_control?: { priority: PriorityHint }
   cache_control?: CacheHint
   context_management?: { manage_request: true; edits: [{ type: 'offload' | 'prefetch' | 'evict'; target: 'session' }] }
 }

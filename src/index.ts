@@ -1,7 +1,7 @@
 /**
  * Register the Chat or Messages route for MindIE-Motor. Ordinary requests
  * carry identity and scheduling metadata. Manage requests carry cache edits.
- * The default wire format is X-Agent-Hint; body mode supports older engines.
+ * The default Motor format uses X-Agent-Hint for data and body hints for controls.
  *
  * The endpoint and model catalog fall back to the sibling DeepSeek route, so an
  * operator using a compatible backend avoids duplicate configuration. Messages
@@ -96,8 +96,10 @@ export function apply(ctx: Context, config: Config): void {
     const sessions = ctx.get('sessions')
     return sessions === undefined ? undefined : sessions.get(SessionId(sessionId))
   }
-  const protocol = hintEnabled && config.agentHint?.wireFormat !== 'body'
-    ? new HeaderProtocol(liveSession, config.agentHint?.priority !== 'omit', config.agentHint?.cachePolicy !== 'omit')
+  const wireFormat = config.agentHint?.wireFormat ?? 'motor'
+  const protocol = hintEnabled && wireFormat !== 'body'
+    ? new HeaderProtocol(liveSession, config.agentHint?.priority !== 'omit',
+      config.agentHint?.cachePolicy !== 'omit', wireFormat)
     : undefined
   if (protocol) {
     ctx.on('session/created', session => protocol.created(session), { global: true })
@@ -120,7 +122,9 @@ export function apply(ctx: Context, config: Config): void {
     ...writeSessionRecord === undefined ? {} : { writeSessionRecord } })
   const bridge = controlEnabled
     ? new LifecycleBridge({
-      protocol,
+      // Motor validates empty messages before decoding headers. Its legacy
+      // body verb identifies management at ingress and through dispatch.
+      protocol: wireFormat === 'header' ? protocol : undefined,
       client: new SessionControlClient({
         endpoint: sessionControl?.endpoint ?? chatCompletionsURL(options().baseURL),
         resolveApiKey: async () => resolveApiKey(options()),

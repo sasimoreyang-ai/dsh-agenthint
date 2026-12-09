@@ -66,7 +66,8 @@ function fitsIdentity(id: string, parent?: string): boolean {
 export class HeaderProtocol {
   private readonly signatures = new WeakMap<Session, string>()
   constructor(private readonly sessionOf: (id: string) => Session | undefined,
-    private readonly priority = true, private readonly cache = true) {}
+    private readonly priority = true, private readonly cache = true,
+    private readonly format: 'motor' | 'header' = 'header') {}
 
   readPosition?: (session: Session) => Counters
   private readonly observed = new WeakMap<Session, Counters>()
@@ -107,8 +108,13 @@ export class HeaderProtocol {
     const hint: HeaderHint = { session: { session_id: identity.session_id,
       call_index: Math.max(1, facts.calls), epoch: facts.epoch, state } }
     if (identity.parent_session_id !== undefined) hint.session.parent_session_id = identity.parent_session_id
-    if (this.priority) hint.priority_control = { priority: facts.turnCalls <= 1
-      ? { level: 3, reason: 'user_waiting' } : { level: 1, reason: 'critical_path' } }
+    if (this.priority) {
+      const priority: NonNullable<HeaderHint['priority']> = facts.turnCalls <= 1
+        ? { level: 3, reason: 'user_waiting' }
+        : { level: 1, reason: 'critical_path' }
+      if (this.format === 'motor') hint.priority = priority
+      else hint.priority_control = { priority }
+    }
     const messages = Array.isArray(body.messages) ? body.messages : []
     const tools = Array.isArray(body.tools) ? body.tools.map(t => t?.function?.name ?? t?.name).sort() : []
     const signature = JSON.stringify([body.model, tools])
