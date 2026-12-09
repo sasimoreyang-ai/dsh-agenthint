@@ -11,7 +11,7 @@ A local mock records the request headers and bodies for wire assertions.
 |---|---|
 | `X-Agent-Hint` shape and presence on the ordinary request | KV reuse or any speedup (needs a real engine) |
 | `X-Agent-Hint` **absent** on harness-generated background work | `resume` (needs a browser composer draft) |
-| `session.state = start` and `stop` | `pause` (needs two live sessions) |
+| Header `session.state = start` and body `session_control.type = stop` if emitted | `pause` (needs two live sessions) |
 | Terminal-only trace record in `session.v4.jsonl` | `compact` (needs a compaction) |
 | Record hygiene: no prompts, keys or tool arguments | Gateway transparency (needs the real gateway) |
 | The turn still opens, closes and records the reply | Browser UI |
