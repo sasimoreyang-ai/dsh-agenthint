@@ -1,7 +1,7 @@
 /**
  * Register the Chat or Messages route for MindIE-Motor. Ordinary requests
  * carry identity and scheduling metadata. Manage requests carry cache edits.
- * The default Motor format uses X-Agent-Hint for data and body hints for controls.
+ * Body hints are the default for both ordinary and control requests.
  *
  * The endpoint and model catalog fall back to the sibling DeepSeek route, so an
  * operator using a compatible backend avoids duplicate configuration. Messages
@@ -18,7 +18,7 @@ import type {} from '@deepseek-ai/cordis-plugin-loader'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import { catalogModelInfo } from '@deepseek-ai/dsh-llm-deepseek'
 import { getOrCreateAnonymousUserId } from '@deepseek-ai/dsh-anonymous-user-id'
-import { Config, plainOptions, resolveAdapterOptions } from './config.ts'
+import { Config, DEFAULT_WIRE_FORMAT, plainOptions, resolveAdapterOptions } from './config.ts'
 import type { ResolvedAgentHintOptions } from './config.ts'
 import { HeaderProtocol, servingPosition } from './header-protocol.ts'
 import { AgentHintAdapter, messagesHeaders } from './adapter.ts'
@@ -96,7 +96,7 @@ export function apply(ctx: Context, config: Config): void {
     const sessions = ctx.get('sessions')
     return sessions === undefined ? undefined : sessions.get(SessionId(sessionId))
   }
-  const wireFormat = config.agentHint?.wireFormat ?? 'motor'
+  const wireFormat = config.agentHint?.wireFormat ?? DEFAULT_WIRE_FORMAT
   const protocol = hintEnabled && wireFormat !== 'body'
     ? new HeaderProtocol(liveSession, config.agentHint?.priority !== 'omit',
       config.agentHint?.cachePolicy !== 'omit', wireFormat)

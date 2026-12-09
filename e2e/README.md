@@ -45,6 +45,8 @@ cat >> "$DSH_HOME/profiles/headless/cordis.patch.yml" <<'YAML'
   config:
     baseURL: http://127.0.0.1:9977
     apiKeyEnv: MODEL_API_KEY
+    agentHint:
+      wireFormat: motor
     models:
       - id: mock-model
         name: Mock Model (AgentHint)

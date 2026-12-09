@@ -7,6 +7,7 @@ import type { Config as ProtocolConfig, DeepSeekCatalogModel, DeepSeekConnection
 import type { AgentHintCacheControl } from './types.ts';
 /** The provider route this plugin owns; read at plugin load. */
 export declare const DEFAULT_PROVIDER = "deepseek-agent-hint";
+export declare const DEFAULT_WIRE_FORMAT = "body";
 /** Coordinator Messages API root; the adapter appends `/v1/messages`. */
 export declare const DEFAULT_BASE_URL = "http://127.0.0.1:1025";
 /** Environment variable consulted when neither configuration nor a sibling route names an endpoint. */

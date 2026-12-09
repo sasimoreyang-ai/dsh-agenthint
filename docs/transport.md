@@ -9,20 +9,18 @@ llm-agent-hint:
   baseURL: http://<litellm-host>:8100
   apiKeyEnv: MODEL_API_KEY
   agentHint:
-    wireFormat: motor
-    priority: dynamic
-    cachePolicy: dynamic
+    wireFormat: body
 ```
 
 将 `<litellm-host>` 替换为 DSH 容器可访问的网关主机。请求头模式将 UTF-8 JSON 编成无填充 Base64URL 放进 `X-Agent-Hint`。
 
 | `wireFormat` | 普通请求 | 控制请求 |
 | --- | --- | --- |
-| `motor`（默认） | 请求头，优先级字段为顶层 `priority` | body，使用 `agent_hint.session_control` |
-| `body` | body，可配置静态 `cacheControl` | body，使用 `agent_hint.session_control` |
+| `body`（默认） | body，可配置静态 `cacheControl` | body，使用 `agent_hint.session_control` |
+| `motor` | 请求头，优先级字段为顶层 `priority` | body，使用 `agent_hint.session_control` |
 | `header` | 请求头，优先级字段为 `priority_control.priority` | 请求头，使用 `context_management` |
 
-`motor` 模式适配先校验 body 再解码请求头的 Motor 入口。网关需要向 Motor 透传普通请求的 `X-Agent-Hint`，并保留控制请求的 body 字段。`header` 适用于会在非空校验前识别 header 管理请求的后端。
+`motor` 模式需要网关透传普通请求的 `X-Agent-Hint`、Motor 解码该请求头，以及网关保留控制请求的 body 字段。153 的实机对照验证了 `body` 路径的 KV 分配与驱逐。已有显式配置 `wireFormat: motor` 的 153 部署需要删除该配置或改为 `body`。`header` 适用于会在非空校验前识别 header 管理请求的后端。
 
 - 请求头模式的普通请求携带 `session_id`、`state`、`call_index`、`epoch`。父 ID 必须来自 DSH 明确记录的历史分叉。每次成功压缩递增 epoch。只有 `header` 模式的 compact 在控制请求中指定压缩前的 epoch，`motor` 与 `body` 沿用旧协议的会话级语义。
 - 用户回合首步优先级为 3（user_waiting），工具续步为 1（critical_path）。动态缓存的 TTL 为最近一次响应结束到下次调用间隔的两倍，限制为 60–3600 秒，缺少样本时取 600 秒。消息偏移取实际 wire 消息数组长度。短前缀、压缩改写后的请求、模型或工具名集合变更时跳过缓存声明。

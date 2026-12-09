@@ -60,7 +60,7 @@ describe.each(['motor', 'header'] as const)('%s Chat on the stock DSH host', wir
     await ctx.loader.root.update([
       { id: 'llm-deepseek', name: '@deepseek-ai/dsh-llm-deepseek-api-key', config: source },
       { id: 'hint', name: pathToFileURL(join(process.cwd(), 'lib/types/index.js')).href,
-        ...(isMotor ? {} : { config: { agentHint: { wireFormat } } }) },
+        config: { agentHint: { wireFormat } } },
     ])
     await ctx.loader.await(); await new Promise(r => setImmediate(r))
   }

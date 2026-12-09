@@ -12,6 +12,7 @@ import type { AgentHintCacheControl } from './types.ts'
 
 /** The provider route this plugin owns; read at plugin load. */
 export const DEFAULT_PROVIDER = 'deepseek-agent-hint'
+export const DEFAULT_WIRE_FORMAT = 'body'
 /** Coordinator Messages API root; the adapter appends `/v1/messages`. */
 export const DEFAULT_BASE_URL = 'http://127.0.0.1:1025'
 /** Environment variable consulted when neither configuration nor a sibling route names an endpoint. */
@@ -97,7 +98,7 @@ export const Config = z.object({
   provider: z.string().default(DEFAULT_PROVIDER),
   transport: z.union(['chat', 'messages']).default('chat'),
   agentHint: z.object({
-    wireFormat: z.union(['motor', 'header', 'body']).default('motor'),
+    wireFormat: z.union(['motor', 'header', 'body']).default(DEFAULT_WIRE_FORMAT),
     priority: z.union(['dynamic', 'omit']).default('dynamic'),
     cachePolicy: z.union(['dynamic', 'omit']).default('dynamic'),
     enabled: z.boolean().default(true),

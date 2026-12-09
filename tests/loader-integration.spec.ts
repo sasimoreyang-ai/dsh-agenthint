@@ -31,7 +31,9 @@ describe('stock DSH loader and HTTP integration', () => {
     ]
     res.end(events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''))
   })
-  let baseURL: string, source: Record<string, unknown>, plugin: Record<string, unknown> = { transport: 'messages' }
+  let baseURL: string, source: Record<string, unknown>, plugin: Record<string, unknown> = {
+    agentHint: { wireFormat: 'motor' },
+  }
   let sourcePresent = true, sourceDisabled = false
   const oldHome = process.env.DSH_HOME
   const update = async () => {
