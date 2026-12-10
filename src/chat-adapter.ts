@@ -343,8 +343,11 @@ async function* translate(events: AsyncIterable<Record<string, any> | 'done'>, s
     // Something did arrive: everything delivered stays valid, so close as truncated.
     if (reason === undefined) reason = { kind: 'max-tokens' }
   } else if (!reason) {
+    // A missing terminal cannot authorise a tool: synthesising tool-calls would run
+    // a call the backend never confirmed.
+    if (calls.size) throw malformed('tool calls without a confirmed terminal')
     degrade('stream-tail', 'stream ended without a finish reason')
-    reason = calls.size ? { kind: 'tool-calls' } : { kind: 'stop' }
+    reason = { kind: 'stop' }
   }
   if (reason.kind === 'tool-calls' && !calls.size) {
     degrade('stream-tail', 'tool terminal without any tool call')
@@ -354,10 +357,8 @@ async function* translate(events: AsyncIterable<Record<string, any> | 'done'>, s
   // streams calls but labels the turn `stop` still asked for a tool. A truncated turn
   // stays truncated — `max-tokens` must survive, or DSH would dispatch a tool call the
   // backend never finished emitting.
-  if (calls.size && reason.kind === 'stop') {
-    degrade('stream-tail', 'tool calls under a stop terminal')
-    reason = { kind: 'tool-calls' }
-  }
+  // A stop label beside tool calls is a contradiction, not permission to run them.
+  if (calls.size && reason.kind === 'stop') throw malformed('tool calls under a stop terminal')
   const ids = new Set<string>()
   // A call we cannot execute is dropped, never fatal: the text already streamed is the
   // user's answer, and a truncated turn routinely leaves an unusable argument string.
@@ -368,11 +369,11 @@ async function* translate(events: AsyncIterable<Record<string, any> | 'done'>, s
     const seen = new Map<string, number>()
     for (const call of calls.values()) if (call.id) seen.set(call.id, (seen.get(call.id) ?? 0) + 1)
     for (const [key, call] of calls) {
-      if (!call.id || !call.name) { degrade('stream-tail', 'incomplete tool identity'); calls.delete(key); continue }
-      if ((seen.get(call.id) ?? 0) > 1) { degrade('stream-tail', 'duplicate tool identity'); calls.delete(key); continue }
+      if (!call.id || !call.name) throw malformed('incomplete tool identity')
+      if ((seen.get(call.id) ?? 0) > 1) throw malformed('duplicate tool identity')
       ids.add(call.id)
       if (!call.arguments) call.arguments = '{}'
-      try { JSON.parse(call.arguments) } catch { degrade('stream-tail', 'incomplete tool arguments'); calls.delete(key) }
+      try { JSON.parse(call.arguments) } catch { throw malformed('incomplete tool arguments') }
     }
   }
   if (reason.kind === 'tool-calls' && !calls.size) reason = { kind: 'stop' }

@@ -75,3 +75,38 @@ describe('optional capabilities degrade instead of failing the turn', () => {
     expect(degraded.length).toBeGreaterThan(0)
   })
 })
+
+/**
+ * Tools are the one place where "keep going" is unsafe: an unconfirmed call must never
+ * reach the execution path. Each case below fails the turn instead, which is exactly why
+ * nothing runs — DSH never receives a final message carrying the call.
+ */
+const toolEvent = (calls: unknown, finish_reason: string | null) =>
+  `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: calls }, finish_reason }] })}\n\n`
+
+describe('an unconfirmed tool call can never execute', () => {
+  it('rejects a turn whose text is followed by two calls sharing one id', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      event({ choices: [{ delta: { content: 'ok' }, finish_reason: null }] }) +
+      toolEvent([{ index: 0, id: 'dup', type: 'function', function: { name: 'read', arguments: '{}' } }], null) +
+      toolEvent([{ index: 1, id: 'dup', type: 'function', function: { name: 'read', arguments: '{}' } }], 'tool_calls') +
+      'data: [DONE]\n\n')))
+    await expect(collect(adapter())).rejects.toMatchObject({ code: 'MALFORMED_RESPONSE' })
+  })
+
+  it('rejects a call that arrives without a confirming terminal', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      toolEvent([{ index: 0, id: 'a', type: 'function', function: { name: 'read', arguments: '{}' } }], null))))
+    await expect(collect(adapter())).rejects.toMatchObject({ code: 'MALFORMED_RESPONSE' })
+  })
+
+  it('still delivers a call the backend actually confirmed', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      toolEvent([{ index: 0, id: 'a', type: 'function', function: { name: 'read', arguments: '{}' } }], 'tool_calls') +
+      'data: [DONE]\n\n')))
+    const chunks = await collect(adapter())
+    const block = chunks.find(c => c.type === 'block-end' && c.block.type === 'tool-call')
+    expect(block).toMatchObject({ block: { type: 'tool-call', name: 'read' } })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'tool-calls' } })
+  })
+})
