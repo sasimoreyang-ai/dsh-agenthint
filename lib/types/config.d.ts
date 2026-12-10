@@ -85,7 +85,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     provider: z<string, string, "defined">;
     transport: z<"chat" | "messages", "chat" | "messages", "defined">;
     agentHint: z<Schemastery.ObjectS<NoInfer<{
-        wireFormat: z<"motor" | "header" | "body", "motor" | "header" | "body", "defined">;
+        wireFormat: z<"body" | "motor" | "header", "body" | "motor" | "header", "defined">;
         priority: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         cachePolicy: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         enabled: z<boolean, boolean, "defined">;
@@ -121,7 +121,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             retries: z<number, number, "defined">;
         }>>, "plain">;
     }>>, Schemastery.ObjectT<NoInfer<{
-        wireFormat: z<"motor" | "header" | "body", "motor" | "header" | "body", "defined">;
+        wireFormat: z<"body" | "motor" | "header", "body" | "motor" | "header", "defined">;
         priority: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         cachePolicy: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         enabled: z<boolean, boolean, "defined">;
@@ -181,7 +181,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     provider: z<string, string, "defined">;
     transport: z<"chat" | "messages", "chat" | "messages", "defined">;
     agentHint: z<Schemastery.ObjectS<NoInfer<{
-        wireFormat: z<"motor" | "header" | "body", "motor" | "header" | "body", "defined">;
+        wireFormat: z<"body" | "motor" | "header", "body" | "motor" | "header", "defined">;
         priority: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         cachePolicy: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         enabled: z<boolean, boolean, "defined">;
@@ -217,7 +217,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
             retries: z<number, number, "defined">;
         }>>, "plain">;
     }>>, Schemastery.ObjectT<NoInfer<{
-        wireFormat: z<"motor" | "header" | "body", "motor" | "header" | "body", "defined">;
+        wireFormat: z<"body" | "motor" | "header", "body" | "motor" | "header", "defined">;
         priority: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         cachePolicy: z<"dynamic" | "omit", "dynamic" | "omit", "defined">;
         enabled: z<boolean, boolean, "defined">;
