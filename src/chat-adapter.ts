@@ -84,7 +84,9 @@ function requestText(blocks: readonly ContentBlock[], role: string): string {
     // Current tool schemas are sent in full. These historical activation markers
     // are intentionally projected away for a route without native tool updates.
     else if (role === 'developer' && (block.type === 'tool-addition' || block.type === 'tool-removal')) continue
-    else throw new LlmError(`Chat transport does not support ${block.type} content; use a compatible route or a text representation`, 'UNSUPPORTED_CONTENT')
+    // Unsupported content (images, files) is dropped rather than fatal: the remaining
+    // text is still a valid request, and refusing would cost the whole turn.
+    else continue
   }
   return text.join('\n')
 }
