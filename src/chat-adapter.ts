@@ -352,12 +352,19 @@ async function* translate(events: AsyncIterable<Record<string, any> | 'done'>, s
   const ids = new Set<string>()
   // A call we cannot execute is dropped, never fatal: the text already streamed is the
   // user's answer, and a truncated turn routinely leaves an unusable argument string.
-  if (reason.kind === 'tool-calls') for (const [key, call] of calls) {
-    if (!call.id || !call.name) { degrade('stream-tail', 'incomplete tool identity'); calls.delete(key); continue }
-    if (ids.has(call.id)) { degrade('stream-tail', 'duplicate tool identity'); calls.delete(key); continue }
-    ids.add(call.id)
-    if (!call.arguments) call.arguments = '{}'
-    try { JSON.parse(call.arguments) } catch { degrade('stream-tail', 'incomplete tool arguments'); calls.delete(key) }
+  if (reason.kind === 'tool-calls') {
+    // A duplicated identity means the backend cannot say which call is which, so no
+    // call under that id may execute: guessing here would run a tool with the wrong
+    // arguments. Every call sharing the id is dropped together.
+    const seen = new Map<string, number>()
+    for (const call of calls.values()) if (call.id) seen.set(call.id, (seen.get(call.id) ?? 0) + 1)
+    for (const [key, call] of calls) {
+      if (!call.id || !call.name) { degrade('stream-tail', 'incomplete tool identity'); calls.delete(key); continue }
+      if ((seen.get(call.id) ?? 0) > 1) { degrade('stream-tail', 'duplicate tool identity'); calls.delete(key); continue }
+      ids.add(call.id)
+      if (!call.arguments) call.arguments = '{}'
+      try { JSON.parse(call.arguments) } catch { degrade('stream-tail', 'incomplete tool arguments'); calls.delete(key) }
+    }
   }
   if (reason.kind === 'tool-calls' && !calls.size) reason = { kind: 'stop' }
   // The only outcome nothing can rescue: a turn that produced no answer at all. The
