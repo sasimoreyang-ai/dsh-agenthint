@@ -20,6 +20,8 @@ export interface LifecycleBridgeOptions {
 }
 export declare const DEFAULT_PENDING_OP_AWAIT_MS = 65000;
 export declare const MAX_ISOLATED_CACHE_IDS = 4096;
+/** How long an isolated id stays out of the Hint path before it is retried in place. */
+export declare const ISOLATION_TTL_MS: number;
 export declare const DEFAULT_QUARANTINE_TTL_MS: number;
 /** @deprecated Retained for API compatibility. Session lineage is no longer inferred by time. */
 export declare const COMPACTION_LINEAGE_WINDOW_MS = 60000;
@@ -31,6 +33,8 @@ export declare class LifecycleBridge {
     private readonly states;
     private readonly isolatedCacheIds;
     private hintSuspended;
+    /** When each isolated id entered the set, so the TTL can expire it. */
+    private readonly isolatedSince;
     private lastOrdinarySessionId;
     private disposed;
     private readonly lifetime;

@@ -208,6 +208,10 @@ export function apply(ctx: Context, config: Config): void {
       if (hintEnabled && request.purpose === undefined) bridge?.noteOrdinaryRequest(
         request.sessionId === undefined ? undefined : SessionId(request.sessionId), request.model)
     },
+    // Degradations are silent by design, so they are reported here instead: one line per
+    // fallback keeps "it still works, just without acceleration" observable.
+    onDegrade: degradation => ctx.logger.warn(
+      `llm-agent-hint: degraded (${degradation.kind}): ${degradation.detail}`),
   }) : new AgentHintAdapter({
     options,
     providerName: 'DeepSeek (agent-hint)',
