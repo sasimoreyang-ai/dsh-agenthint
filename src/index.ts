@@ -187,6 +187,8 @@ export function apply(ctx: Context, config: Config): void {
     if (key !== undefined) headers[connection.authHeader] = connection.authHeader === 'authorization' ? `Bearer ${key}` : key
     return { headers }
   }
+  /** Per-kind degradation tally, surfaced in every report and readable from the log. */
+  const degradeCounts = new Map<string, number>()
   const adapter = config.transport === 'chat' ? new ChatCompletionsAdapter({
     options,
     providerName: 'DeepSeek (agent-hint)',
@@ -208,10 +210,15 @@ export function apply(ctx: Context, config: Config): void {
       if (hintEnabled && request.purpose === undefined) bridge?.noteOrdinaryRequest(
         request.sessionId === undefined ? undefined : SessionId(request.sessionId), request.model)
     },
-    // Degradations are silent by design, so they are reported here instead: one line per
-    // fallback keeps "it still works, just without acceleration" observable.
-    onDegrade: degradation => ctx.logger.warn(
-      `llm-agent-hint: degraded (${degradation.kind}): ${degradation.detail}`),
+    // Degradations are silent by design, so they are counted and reported here instead.
+    // The running count per kind turns the log into a usable metric: a line that keeps
+    // climbing means a backend started answering differently, long before a user
+    // notices the missing acceleration.
+    onDegrade: degradation => {
+      const count = (degradeCounts.get(degradation.kind) ?? 0) + 1
+      degradeCounts.set(degradation.kind, count)
+      ctx.logger.warn(`llm-agent-hint: degraded (${degradation.kind}) x${count}: ${degradation.detail}`)
+    },
   }) : new AgentHintAdapter({
     options,
     providerName: 'DeepSeek (agent-hint)',
