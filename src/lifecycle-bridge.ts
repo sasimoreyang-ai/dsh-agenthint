@@ -23,8 +23,6 @@ export interface LifecycleBridgeOptions {
 export const DEFAULT_PENDING_OP_AWAIT_MS = 65_000
 const MAX_PREFETCH_WAIT_MS = 2_000
 export const MAX_ISOLATED_CACHE_IDS = 4_096
-/** How long an isolated id stays out of the Hint path before it is retried in place. */
-export const ISOLATION_TTL_MS = 5 * 60 * 1_000
 export const DEFAULT_QUARANTINE_TTL_MS = 30 * 60 * 1_000
 /** @deprecated Retained for API compatibility. Session lineage is no longer inferred by time. */
 export const COMPACTION_LINEAGE_WINDOW_MS = 60_000
@@ -65,8 +63,6 @@ export class LifecycleBridge {
   private readonly states = new Map<string, SessionState>()
   private readonly isolatedCacheIds = new Set<string>()
   private hintSuspended = false
-  /** When each isolated id entered the set, so the TTL can expire it. */
-  private readonly isolatedSince = new Map<string, number>()
   private lastOrdinarySessionId: string | undefined
   private disposed = false
   private readonly lifetime = new AbortController()
@@ -88,7 +84,6 @@ export class LifecycleBridge {
     for (const state of this.states.values()) state.releaseData?.()
     this.states.clear()
     this.isolatedCacheIds.clear()
-    this.isolatedSince.clear()
     this.lastOrdinarySessionId = undefined
   }
   facts(sessionId: SessionId | undefined): {
@@ -105,20 +100,6 @@ export class LifecycleBridge {
   }
 
   private isIsolated(id: string): boolean {
-    const since = this.isolatedSince.get(id)
-    if (since !== undefined && Date.now() - since >= ISOLATION_TTL_MS) {
-      // Isolation pauses the optional Hint path; it must not be a life sentence. Once
-      // the TTL elapses the id is retried, so one transient fault cannot cost a long
-      // session its acceleration for the rest of its life.
-      this.isolatedCacheIds.delete(id)
-      this.isolatedSince.delete(id)
-      const expired = this.states.get(id)
-      if (expired !== undefined) expired.unsafe = false
-      if (this.isolatedCacheIds.size === 0 && this.hintSuspended) {
-        this.hintSuspended = false
-        this.options.warn?.('llm-agent-hint: resuming Hint after every isolation expired')
-      }
-    }
     return this.hintSuspended || this.isolatedCacheIds.has(id) || this.states.get(id)?.unsafe === true
   }
 
@@ -380,7 +361,6 @@ export class LifecycleBridge {
     if (this.isolatedCacheIds.size >= MAX_ISOLATED_CACHE_IDS) {
       this.hintSuspended = true
       this.isolatedCacheIds.clear()
-    this.isolatedSince.clear()
       for (const active of this.states.values()) active.releaseData?.()
       this.states.clear()
       this.lastOrdinarySessionId = undefined
@@ -388,7 +368,6 @@ export class LifecycleBridge {
       return
     }
     this.isolatedCacheIds.add(id)
-    this.isolatedSince.set(id, Date.now())
     this.states.delete(id)
     if (this.lastOrdinarySessionId === id) this.lastOrdinarySessionId = undefined
     state.releaseData?.()

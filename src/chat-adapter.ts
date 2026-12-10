@@ -337,8 +337,10 @@ async function* translate(events: AsyncIterable<Record<string, any> | 'done'>, s
   }
   // ---- terminal reconciliation: synthesise rather than fail ----
   if (streamFault !== undefined) {
-    // Everything delivered stays valid; close as truncated so DSH discards the raw
-    // partial blocks instead of dispatching them.
+    // Nothing usable arrived: this is a real failure and must stay one, or DSH loses
+    // the chance to retry and the user gets an empty "truncated" answer.
+    if (textIndex === undefined && reasoningIndex === undefined && calls.size === 0) throw streamFault
+    // Something did arrive: everything delivered stays valid, so close as truncated.
     if (reason === undefined) reason = { kind: 'max-tokens' }
   } else if (!reason) {
     degrade('stream-tail', 'stream ended without a finish reason')
@@ -427,6 +429,7 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
     const signals = [consumer.signal, options.signal, bridge?.signal, this.dependencies.signal].filter((v): v is AbortSignal => v !== undefined)
     const signal = AbortSignal.any(signals)
     let release: (() => void) | undefined
+    let bare = false
     let watchdog: ReturnType<typeof idleWatchdog> | undefined
     try {
       signal.throwIfAborted()
@@ -436,16 +439,17 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
         try {
           release = await bridge?.beginOrdinary(options.sessionId, options.model, signal)
         } catch (error) {
-          // The barrier is deliberate: `continueWithoutHint` already turns it into a
+          // The barrier is deliberate: continueWithoutHint already turns it into a
           // bare request when the operator asked for that. If it still reaches here the
           // configuration wants the session stopped, so it must not be swallowed.
           if (signal.aborted || (error instanceof ControlBarrierError)) throw error
           this.degrade('control-unavailable', error)
+          bare = true
         }
       }
       watchdog = idleWatchdog(signal, connection.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS, 'CHAT_IDLE')
       const streamWatchdog = watchdog
-      const iterator = this.request(options, connection, streamWatchdog.signal, () => streamWatchdog.pulse())
+      const iterator = this.request(options, connection, streamWatchdog.signal, () => streamWatchdog.pulse(), bare)
       try {
         while (true) {
           const next = await streamWatchdog.next(iterator)
@@ -467,7 +471,7 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
       release?.()
     }
   }
-  private async *request(options: GenerateOptions<string>, connection: C, signal: AbortSignal, activity: () => void): AsyncGenerator<StreamChunk> {
+  private async *request(options: GenerateOptions<string>, connection: C, signal: AbortSignal, activity: () => void, bare = false): AsyncGenerator<StreamChunk> {
     signal.throwIfAborted()
     const facts: ChatRequestFacts = { sessionId: options.sessionId === undefined ? undefined : String(options.sessionId), purpose: options.purpose, model: options.model, signal }
     const bridge = this.dependencies.bridge
@@ -478,6 +482,7 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
       // Hint construction is advisory: a failure here must degrade to a bare chat
       // request, never fail the turn.
       let hint: AgentHintWire | undefined
+      if (bare) omitHint = true
       if (!omitHint) {
         try {
           hint = await abortable(Promise.resolve(this.dependencies.prepareHint?.(facts)), signal)
