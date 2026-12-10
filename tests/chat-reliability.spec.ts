@@ -30,10 +30,13 @@ describe('Chat request fidelity and host contracts', () => {
       { role: 'tool', content: 'read result', tool_call_id: 'call-1' },
     ])
   })
-  it.each(['image', 'file', 'unknown-block'])('rejects unsupported %s content before HTTP dispatch', async type => {
+  it.each(['image', 'file', 'unknown-block'])('drops unsupported %s content instead of refusing the request', async type => {
+    // A block the chat transport cannot express is one unusable part of the request,
+    // not an unusable request: the text it can carry still reaches the model.
     response()
-    await expect(collect(adapter(), { ...options, messages: [{ role: 'user', content: [{ type }] }] as never })).rejects.toMatchObject({ code: 'UNSUPPORTED_CONTENT' })
-    expect(fetch).not.toHaveBeenCalled()
+    const chunks = await collect(adapter(), { ...options, messages: [{ role: 'user', content: [{ type }] }] as never })
+    expect(fetch).toHaveBeenCalled()
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish' })
   })
   it('projects historical tool changes into current complete declarations, retaining developer instructions', async () => {
     response()
