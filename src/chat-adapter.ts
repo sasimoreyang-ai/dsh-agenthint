@@ -253,69 +253,87 @@ async function* translate(events: AsyncIterable<Record<string, any> | 'done'>, s
   let reason: FinishReason | undefined, usage: TokenUsage | undefined
   const calls = new Map<number, { index: number; id: string; name: string; arguments: string;
     emittedArguments: number; emittedName: string | undefined; emittedId: string | undefined }>()
-  for await (const event of events) {
-    if (event === 'done') break
-    if (event.usage != null) {
-      usage = tokenUsage(event.usage) ?? usage
-    }
-    if (event.choices === undefined && event.usage === undefined) { degrade('stream-event', 'event without choices or usage'); continue }
-    if (event.choices !== undefined && !Array.isArray(event.choices)) { degrade('stream-event', 'choices was not an array'); continue }
-    if (event.choices?.length > 1) degrade('stream-event', 'multiple choices collapsed to the first')
-    for (const raw of event.choices ?? []) {
-      const choice = record(raw), delta = record(choice.delta ?? {})
-      const reasoning = delta.reasoning_content ?? delta.reasoning
-      if (reason !== undefined && (delta.content || reasoning || delta.tool_calls?.length)) { degrade('stream-event', 'content after the finish reason'); continue }
-      if (reasoning != null && typeof reasoning !== 'string') { degrade('stream-event', 'non-string reasoning delta'); continue }
-      if (reasoning) {
-        if (reasoningIndex === undefined) { reasoningIndex = index++; yield { type: 'block-start', index: reasoningIndex, blockType: 'reasoning' } }
-        reasoningText += reasoning
-        yield { type: 'reasoning-delta', index: reasoningIndex, text: reasoning }
+  let streamFault: unknown
+  // A cut connection or a structurally broken tail is a worse answer, not a failed
+  // turn: block state lives here, so this is the only place that can still close the
+  // blocks that already reached the caller.
+  try {
+    for await (const event of events) {
+
+      if (event === 'done') break
+      if (event.usage != null) {
+        usage = tokenUsage(event.usage) ?? usage
       }
-      if (delta.content != null && typeof delta.content !== 'string') { degrade('stream-event', 'non-string text delta'); continue }
-      if (delta.content) {
-        if (textIndex === undefined) { textIndex = index++; yield { type: 'block-start', index: textIndex, blockType: 'text' } }
-        text += delta.content
-        yield { type: 'text-delta', index: textIndex, text: delta.content }
-      }
-      if (delta.tool_calls != null) {
-        if (!Array.isArray(delta.tool_calls)) { degrade('stream-event', 'tool_calls was not an array'); continue }
-        for (const rawCall of delta.tool_calls) {
-          const call = record(rawCall)
-          if (!Number.isSafeInteger(call.index) || call.index < 0) { degrade('stream-event', 'invalid tool index'); continue }
-          let state = calls.get(call.index)
-          if (!state) {
-            state = { index: index++, id: '', name: '', arguments: '', emittedArguments: 0, emittedName: undefined, emittedId: undefined }
-            calls.set(call.index, state)
-            yield { type: 'block-start', index: state.index, blockType: 'tool-call' }
-          }
-          if (call.id != null) { if (typeof call.id !== 'string') { degrade('stream-event', 'non-string tool id'); continue } if (call.id !== state.id) state.id += call.id }
-          if (call.function !== undefined) {
-            const fn = record(call.function)
-            if (fn.name != null) { if (typeof fn.name !== 'string') { degrade('stream-event', 'non-string tool name'); continue } state.name += fn.name }
-            if (fn.arguments !== undefined) { if (typeof fn.arguments !== 'string') { degrade('stream-event', 'non-string tool arguments'); continue } state.arguments += fn.arguments }
-          }
-          // Raw deltas are observable, not permission to execute a tool. The
-          // stock loop dispatches only after a validated terminal outcome.
-          // ToolCallId is required by DSH: hold fragments only until it exists.
-          const argumentsDelta = state.arguments.slice(state.emittedArguments)
-          const nameChanged = state.name !== '' && state.name !== state.emittedName
-          if (state.id && (argumentsDelta || nameChanged || state.id !== state.emittedId)) {
-            yield { type: 'tool-call-delta', index: state.index, id: ToolCallId(state.id),
-              ...nameChanged ? { name: state.name } : {}, argumentsDelta }
-            state.emittedArguments = state.arguments.length
-            state.emittedName = state.name || undefined
-            state.emittedId = state.id
+      if (event.choices === undefined && event.usage === undefined) { degrade('stream-event', 'event without choices or usage'); continue }
+      if (event.choices !== undefined && !Array.isArray(event.choices)) { degrade('stream-event', 'choices was not an array'); continue }
+      if (event.choices?.length > 1) degrade('stream-event', 'multiple choices collapsed to the first')
+      for (const raw of event.choices ?? []) {
+        const choice = record(raw), delta = record(choice.delta ?? {})
+        const reasoning = delta.reasoning_content ?? delta.reasoning
+        if (reason !== undefined && (delta.content || reasoning || delta.tool_calls?.length)) { degrade('stream-event', 'content after the finish reason'); continue }
+        if (reasoning != null && typeof reasoning !== 'string') { degrade('stream-event', 'non-string reasoning delta'); continue }
+        if (reasoning) {
+          if (reasoningIndex === undefined) { reasoningIndex = index++; yield { type: 'block-start', index: reasoningIndex, blockType: 'reasoning' } }
+          reasoningText += reasoning
+          yield { type: 'reasoning-delta', index: reasoningIndex, text: reasoning }
+        }
+        if (delta.content != null && typeof delta.content !== 'string') { degrade('stream-event', 'non-string text delta'); continue }
+        if (delta.content) {
+          if (textIndex === undefined) { textIndex = index++; yield { type: 'block-start', index: textIndex, blockType: 'text' } }
+          text += delta.content
+          yield { type: 'text-delta', index: textIndex, text: delta.content }
+        }
+        if (delta.tool_calls != null) {
+          if (!Array.isArray(delta.tool_calls)) { degrade('stream-event', 'tool_calls was not an array'); continue }
+          for (const rawCall of delta.tool_calls) {
+            const call = record(rawCall)
+            if (!Number.isSafeInteger(call.index) || call.index < 0) { degrade('stream-event', 'invalid tool index'); continue }
+            let state = calls.get(call.index)
+            if (!state) {
+              state = { index: index++, id: '', name: '', arguments: '', emittedArguments: 0, emittedName: undefined, emittedId: undefined }
+              calls.set(call.index, state)
+              yield { type: 'block-start', index: state.index, blockType: 'tool-call' }
+            }
+            if (call.id != null) { if (typeof call.id !== 'string') { degrade('stream-event', 'non-string tool id'); continue } if (call.id !== state.id) state.id += call.id }
+            if (call.function !== undefined) {
+              const fn = record(call.function)
+              if (fn.name != null) { if (typeof fn.name !== 'string') { degrade('stream-event', 'non-string tool name'); continue } state.name += fn.name }
+              if (fn.arguments !== undefined) { if (typeof fn.arguments !== 'string') { degrade('stream-event', 'non-string tool arguments'); continue } state.arguments += fn.arguments }
+            }
+            // Raw deltas are observable, not permission to execute a tool. The
+            // stock loop dispatches only after a validated terminal outcome.
+            // ToolCallId is required by DSH: hold fragments only until it exists.
+            const argumentsDelta = state.arguments.slice(state.emittedArguments)
+            const nameChanged = state.name !== '' && state.name !== state.emittedName
+            if (state.id && (argumentsDelta || nameChanged || state.id !== state.emittedId)) {
+              yield { type: 'tool-call-delta', index: state.index, id: ToolCallId(state.id),
+                ...nameChanged ? { name: state.name } : {}, argumentsDelta }
+              state.emittedArguments = state.arguments.length
+              state.emittedName = state.name || undefined
+              state.emittedId = state.id
+            }
           }
         }
-      }
-      if (choice.finish_reason != null) {
-        if (reason !== undefined) degrade('stream-event', 'duplicate finish reason; kept the first')
-        else reason = finishOf(choice.finish_reason)
+        if (choice.finish_reason != null) {
+          if (reason !== undefined) degrade('stream-event', 'duplicate finish reason; kept the first')
+          else reason = finishOf(choice.finish_reason)
+        }
       }
     }
+  } catch (error) {
+    const aborted = signal?.aborted === true
+    const recoverable = !(error instanceof LlmError)
+      || error.code === 'MALFORMED_RESPONSE' || error.code === 'TRANSPORT' || error.code === 'TIMEOUT'
+    if (aborted || !recoverable) throw error
+    streamFault = error
+    degrade('stream-truncated', error instanceof Error ? error.message : 'stream failed mid-flight')
   }
   // ---- terminal reconciliation: synthesise rather than fail ----
-  if (!reason) {
+  if (streamFault !== undefined) {
+    // Everything delivered stays valid; close as truncated so DSH discards the raw
+    // partial blocks instead of dispatching them.
+    if (reason === undefined) reason = { kind: 'max-tokens' }
+  } else if (!reason) {
     degrade('stream-tail', 'stream ended without a finish reason')
     reason = calls.size ? { kind: 'tool-calls' } : { kind: 'stop' }
   }
@@ -396,7 +414,6 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
     const signal = AbortSignal.any(signals)
     let release: (() => void) | undefined
     let watchdog: ReturnType<typeof idleWatchdog> | undefined
-    let emitted = 0
     try {
       signal.throwIfAborted()
       if (options.purpose === undefined) {
@@ -419,21 +436,8 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
         while (true) {
           const next = await streamWatchdog.next(iterator)
           if (next.done) return
-          emitted++
           yield next.value
         }
-      } catch (error) {
-        // A truncated stream is a worse answer, not a failed turn: what already
-        // reached the caller stays valid, so close as truncated instead of retracting.
-        const aborted = options.signal?.aborted || bridge?.signal.aborted || this.dependencies.signal?.aborted
-        // Only structural / transport faults are survivable. A backend that reported an
-        // error, a refusal or an auth failure must still surface as itself.
-        const recoverable = !(error instanceof LlmError)
-          || error.code === 'MALFORMED_RESPONSE' || error.code === 'TRANSPORT' || error.code === 'TIMEOUT'
-        if (emitted === 0 || aborted || !recoverable) throw error
-        this.degrade('stream-truncated', error)
-        yield { type: 'finish', reason: { kind: 'max-tokens' } }
-        return
       } finally {
         consumer.abort()
         await iterator.return(undefined).catch(() => undefined)

@@ -166,9 +166,19 @@ describe('SSE completion, errors and cancellation', () => {
     event({ choices: [{ delta: { content: 'partial' } }] }),
     event({ choices: [{ delta: { content: 'partial' } }] }) + 'data: not-json\n\n',
     event({ choices: [{ delta: { content: 'partial' } }] }) + 'data: {"choices":',
-    'data: [DONE]\n\n',
-  ])('rejects incomplete/malformed streams instead of reporting success', async body => {
-    response(body); await expect(collect(adapter())).rejects.toMatchObject({ code: 'MALFORMED_RESPONSE' })
+  ])('keeps the answer that already streamed when the tail is unusable', async body => {
+    // Every AgentHint capability is optional, so a cut or malformed tail is a worse
+    // answer rather than a failed turn: what already reached the caller stays valid.
+    response(body)
+    const chunks = await collect(adapter())
+    expect(chunks).toContainEqual({ type: 'text-delta', index: 0, text: 'partial' })
+    // A clean end without a terminal becomes stop; a cut or broken tail becomes max-tokens.
+    expect(['stop', 'max-tokens']).toContain((chunks.at(-1) as { reason: { kind: string } }).reason.kind)
+  })
+  it('still rejects a stream that produced no answer at all', async () => {
+    // Nothing to keep: reporting success here would hand the user an empty turn.
+    response('data: [DONE]\n\n')
+    await expect(collect(adapter())).rejects.toMatchObject({ code: 'MALFORMED_RESPONSE' })
   })
   it('reports an in-stream backend error after partial content', async () => {
     response(event({ choices: [{ delta: { content: 'partial' } }] }) + event({ error: { type: 'overloaded_error', message: 'backend failed' } }))
