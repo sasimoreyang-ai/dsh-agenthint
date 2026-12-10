@@ -27,6 +27,16 @@ export interface ChatRequestFacts {
     model: string;
     signal: AbortSignal;
 }
+/**
+ * One degraded path the adapter took instead of failing the turn.
+ *
+ * `kind` names the optional capability that was dropped; `detail` is a short,
+ * content-free description suitable for a log line or a metric label.
+ */
+export interface ChatDegradation {
+    kind: 'stream-event' | 'stream-tail' | 'stream-truncated' | 'hint-unavailable' | 'control-unavailable';
+    detail: string;
+}
 export interface ChatAdapterDependencies<C extends ChatConnectionOptions = ChatConnectionOptions> {
     options(): C;
     providerName?: string;
@@ -41,6 +51,12 @@ export interface ChatAdapterDependencies<C extends ChatConnectionOptions = ChatC
     /** Plugin lifetime, including when lifecycle controls are disabled. */
     signal?: AbortSignal;
     trace?: HintTrace;
+    /**
+     * Called whenever the adapter chose to degrade instead of failing. Every AgentHint
+     * capability is optional by design, so these reports are the only evidence that a
+     * fallback happened. Implementations must stay cheap and must never throw.
+     */
+    onDegrade?(degradation: ChatDegradation): void;
     /** Kept for consumers constructing this adapter directly. */
     discoverModels?(provider: string): readonly LlmModelInfo[] | Promise<readonly LlmModelInfo[]>;
 }
@@ -58,6 +74,8 @@ export declare class ChatCompletionsAdapter<C extends ChatConnectionOptions = Ch
     resolveModel(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo>;
     prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall>;
     stream(options: GenerateOptions<string>): AsyncIterable<StreamChunk>;
+    /** Report one degraded path; reporting itself must never fail the turn. */
+    private degrade;
     private generate;
     private request;
 }

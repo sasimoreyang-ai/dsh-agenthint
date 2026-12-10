@@ -8,6 +8,7 @@ import type { DeepSeekConnectionOptions } from '@deepseek-ai/dsh-llm-deepseek'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import { HeaderProtocol, encodeHint } from './header-protocol.ts'
 import type { AgentHintWire } from './types.ts'
+import { ControlBarrierError } from './lifecycle-bridge.ts'
 import type { LifecycleBridge } from './lifecycle-bridge.ts'
 import type { HintTrace, HintTraceAttempt } from './trace.ts'
 
@@ -32,6 +33,16 @@ export interface ChatRequestFacts {
   model: string
   signal: AbortSignal
 }
+/**
+ * One degraded path the adapter took instead of failing the turn.
+ *
+ * `kind` names the optional capability that was dropped; `detail` is a short,
+ * content-free description suitable for a log line or a metric label.
+ */
+export interface ChatDegradation {
+  kind: 'stream-event' | 'stream-tail' | 'stream-truncated' | 'hint-unavailable' | 'control-unavailable'
+  detail: string
+}
 export interface ChatAdapterDependencies<C extends ChatConnectionOptions = ChatConnectionOptions> {
   options(): C
   providerName?: string
@@ -44,6 +55,12 @@ export interface ChatAdapterDependencies<C extends ChatConnectionOptions = ChatC
   /** Plugin lifetime, including when lifecycle controls are disabled. */
   signal?: AbortSignal
   trace?: HintTrace
+  /**
+   * Called whenever the adapter chose to degrade instead of failing. Every AgentHint
+   * capability is optional by design, so these reports are the only evidence that a
+   * fallback happened. Implementations must stay cheap and must never throw.
+   */
+  onDegrade?(degradation: ChatDegradation): void
   /** Kept for consumers constructing this adapter directly. */
   discoverModels?(provider: string): readonly LlmModelInfo[] | Promise<readonly LlmModelInfo[]>
 }
@@ -185,12 +202,24 @@ async function* sseEvents(response: Response, signal: AbortSignal, activity: () 
     if (data.length || buffer.trim()) throw malformed('unterminated SSE event')
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock() }
 }
+/**
+ * Map one provider terminal onto the three outcomes DSH understands.
+ *
+ * The wire vocabulary is not standardised: the same outcome arrives as `stop`,
+ * `end_turn`, `stop_sequence` or `eos`, and truncation as `length` or `max_tokens`,
+ * depending on the backend and the proxy in between. Only genuinely different
+ * outcomes keep their own kind — a refusal is still a refusal.
+ *
+ * An unrecognised label closes the turn as `stop`: by the time a terminal arrives the
+ * answer has already been streamed, so failing here would retract a complete reply
+ * over a word we merely did not know.
+ */
 function finishOf(raw: unknown): FinishReason {
-  if (raw === 'stop') return { kind: 'stop' }
-  if (raw === 'tool_calls' || raw === 'function_call') return { kind: 'tool-calls' }
-  if (raw === 'length') return { kind: 'max-tokens' }
+  if (raw === 'stop' || raw === 'end_turn' || raw === 'stop_sequence' || raw === 'eos') return { kind: 'stop' }
+  if (raw === 'tool_calls' || raw === 'function_call' || raw === 'tool_use') return { kind: 'tool-calls' }
+  if (raw === 'length' || raw === 'max_tokens') return { kind: 'max-tokens' }
   if (raw === 'content_filter') throw new LlmError('Provider refused the response', 'REFUSAL')
-  throw malformed('unknown finish reason')
+  return { kind: 'stop' }
 }
 /** Keep complete measurements and omit optional counters the provider could not report consistently. */
 function tokenUsage(value: unknown): TokenUsage | undefined {
@@ -207,7 +236,18 @@ function tokenUsage(value: unknown): TokenUsage | undefined {
     ...total !== undefined && total === input + output ? { totalTokens: total } : {},
     ...reasoning !== undefined && reasoning <= output ? { reasoningTokens: reasoning } : {} }
 }
-async function* translate(events: AsyncIterable<Record<string, any> | 'done'>): AsyncGenerator<StreamChunk> {
+async function* translate(events: AsyncIterable<Record<string, any> | 'done'>, signal: AbortSignal | undefined,
+  onDegrade?: (degradation: ChatDegradation) => void): AsyncGenerator<StreamChunk> {
+  /**
+   * Everything AgentHint adds is optional, so an unusable event must never cost the
+   * turn: report it, drop the event, and keep reading. This is the difference between
+   * a backend quirk and a broken conversation.
+   */
+  let tailDetail: string | undefined
+  const degrade = (kind: ChatDegradation['kind'], detail: string): void => {
+    if (tailDetail === undefined) tailDetail = detail
+    try { onDegrade?.({ kind, detail }) } catch { /* a reporter must never fail the turn */ }
+  }
   let textIndex: number | undefined, reasoningIndex: number | undefined, index = 0
   let text = '', reasoningText = ''
   let reason: FinishReason | undefined, usage: TokenUsage | undefined
@@ -218,41 +258,41 @@ async function* translate(events: AsyncIterable<Record<string, any> | 'done'>): 
     if (event.usage != null) {
       usage = tokenUsage(event.usage) ?? usage
     }
-    if (event.choices === undefined && event.usage === undefined) throw malformed('missing choices/usage')
-    if (event.choices !== undefined && !Array.isArray(event.choices)) throw malformed('choices must be an array')
-    if (event.choices?.length > 1) throw malformed('multiple choices are not supported')
+    if (event.choices === undefined && event.usage === undefined) { degrade('stream-event', 'event without choices or usage'); continue }
+    if (event.choices !== undefined && !Array.isArray(event.choices)) { degrade('stream-event', 'choices was not an array'); continue }
+    if (event.choices?.length > 1) degrade('stream-event', 'multiple choices collapsed to the first')
     for (const raw of event.choices ?? []) {
       const choice = record(raw), delta = record(choice.delta ?? {})
       const reasoning = delta.reasoning_content ?? delta.reasoning
-      if (reason !== undefined && (delta.content || reasoning || delta.tool_calls?.length)) throw malformed('content after finish reason')
-      if (reasoning != null && typeof reasoning !== 'string') throw malformed('invalid reasoning delta')
+      if (reason !== undefined && (delta.content || reasoning || delta.tool_calls?.length)) { degrade('stream-event', 'content after the finish reason'); continue }
+      if (reasoning != null && typeof reasoning !== 'string') { degrade('stream-event', 'non-string reasoning delta'); continue }
       if (reasoning) {
         if (reasoningIndex === undefined) { reasoningIndex = index++; yield { type: 'block-start', index: reasoningIndex, blockType: 'reasoning' } }
         reasoningText += reasoning
         yield { type: 'reasoning-delta', index: reasoningIndex, text: reasoning }
       }
-      if (delta.content != null && typeof delta.content !== 'string') throw malformed('invalid text delta')
+      if (delta.content != null && typeof delta.content !== 'string') { degrade('stream-event', 'non-string text delta'); continue }
       if (delta.content) {
         if (textIndex === undefined) { textIndex = index++; yield { type: 'block-start', index: textIndex, blockType: 'text' } }
         text += delta.content
         yield { type: 'text-delta', index: textIndex, text: delta.content }
       }
       if (delta.tool_calls != null) {
-        if (!Array.isArray(delta.tool_calls)) throw malformed('invalid tool calls')
+        if (!Array.isArray(delta.tool_calls)) { degrade('stream-event', 'tool_calls was not an array'); continue }
         for (const rawCall of delta.tool_calls) {
           const call = record(rawCall)
-          if (!Number.isSafeInteger(call.index) || call.index < 0) throw malformed('invalid tool index')
+          if (!Number.isSafeInteger(call.index) || call.index < 0) { degrade('stream-event', 'invalid tool index'); continue }
           let state = calls.get(call.index)
           if (!state) {
             state = { index: index++, id: '', name: '', arguments: '', emittedArguments: 0, emittedName: undefined, emittedId: undefined }
             calls.set(call.index, state)
             yield { type: 'block-start', index: state.index, blockType: 'tool-call' }
           }
-          if (call.id != null) { if (typeof call.id !== 'string') throw malformed('invalid tool id'); if (call.id !== state.id) state.id += call.id }
+          if (call.id != null) { if (typeof call.id !== 'string') { degrade('stream-event', 'non-string tool id'); continue } if (call.id !== state.id) state.id += call.id }
           if (call.function !== undefined) {
             const fn = record(call.function)
-            if (fn.name != null) { if (typeof fn.name !== 'string') throw malformed('invalid tool name'); state.name += fn.name }
-            if (fn.arguments !== undefined) { if (typeof fn.arguments !== 'string') throw malformed('invalid tool arguments'); state.arguments += fn.arguments }
+            if (fn.name != null) { if (typeof fn.name !== 'string') { degrade('stream-event', 'non-string tool name'); continue } state.name += fn.name }
+            if (fn.arguments !== undefined) { if (typeof fn.arguments !== 'string') { degrade('stream-event', 'non-string tool arguments'); continue } state.arguments += fn.arguments }
           }
           // Raw deltas are observable, not permission to execute a tool. The
           // stock loop dispatches only after a validated terminal outcome.
@@ -269,25 +309,46 @@ async function* translate(events: AsyncIterable<Record<string, any> | 'done'>): 
         }
       }
       if (choice.finish_reason != null) {
-        if (reason !== undefined) throw malformed('duplicate finish reason')
-        reason = finishOf(choice.finish_reason)
+        if (reason !== undefined) degrade('stream-event', 'duplicate finish reason; kept the first')
+        else reason = finishOf(choice.finish_reason)
       }
     }
   }
-  if (!reason) throw malformed('stream ended without a finish reason')
-  if (reason.kind === 'tool-calls' && !calls.size) throw malformed('tool finish without calls')
-  if (calls.size && reason.kind === 'stop') throw malformed('tool calls without a tool finish')
+  // ---- terminal reconciliation: synthesise rather than fail ----
+  if (!reason) {
+    degrade('stream-tail', 'stream ended without a finish reason')
+    reason = calls.size ? { kind: 'tool-calls' } : { kind: 'stop' }
+  }
+  if (reason.kind === 'tool-calls' && !calls.size) {
+    degrade('stream-tail', 'tool terminal without any tool call')
+    reason = { kind: 'stop' }
+  }
+  // Tool calls are the stronger evidence only against a clean `stop`: a backend that
+  // streams calls but labels the turn `stop` still asked for a tool. A truncated turn
+  // stays truncated — `max-tokens` must survive, or DSH would dispatch a tool call the
+  // backend never finished emitting.
+  if (calls.size && reason.kind === 'stop') {
+    degrade('stream-tail', 'tool calls under a stop terminal')
+    reason = { kind: 'tool-calls' }
+  }
   const ids = new Set<string>()
-  // Validate every parallel call before completing any block. A malformed
-  // stream stays an error even if another call happened to be complete.
-  if (reason.kind === 'tool-calls') for (const call of calls.values()) {
-    if (!call.id || !call.name) throw malformed('incomplete tool identity')
-    if (ids.has(call.id)) throw malformed('duplicate tool identity')
+  // A call we cannot execute is dropped, never fatal: the text already streamed is the
+  // user's answer, and a truncated turn routinely leaves an unusable argument string.
+  if (reason.kind === 'tool-calls') for (const [key, call] of calls) {
+    if (!call.id || !call.name) { degrade('stream-tail', 'incomplete tool identity'); calls.delete(key); continue }
+    if (ids.has(call.id)) { degrade('stream-tail', 'duplicate tool identity'); calls.delete(key); continue }
     ids.add(call.id)
     if (!call.arguments) call.arguments = '{}'
-    try { JSON.parse(call.arguments) } catch { throw malformed('incomplete tool arguments') }
+    try { JSON.parse(call.arguments) } catch { degrade('stream-tail', 'incomplete tool arguments'); calls.delete(key) }
   }
-  if (reason.kind === 'stop' && textIndex === undefined) throw new LlmError('Chat returned no answer', 'EMPTY_RESPONSE')
+  if (reason.kind === 'tool-calls' && !calls.size) reason = { kind: 'stop' }
+  // The only outcome nothing can rescue: a turn that produced no answer at all. The
+  // structural detail is kept so the failure still reads as a malformed stream rather
+  // than a vague empty response.
+  if (reason.kind === 'stop' && textIndex === undefined) {
+    if (tailDetail !== undefined) throw malformed(tailDetail)
+    throw new LlmError('Chat returned no answer', 'EMPTY_RESPONSE')
+  }
   const completed: { index: number; block: ContentBlock }[] = []
   if (textIndex !== undefined) completed.push({ index: textIndex, block: { type: 'text', text } })
   if (reasoningIndex !== undefined) completed.push({ index: reasoningIndex, block: { type: 'reasoning', text: reasoningText } })
@@ -322,15 +383,35 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
     return { model: modelInfo(connection, provider, model), stream: options => this.generate(options, connection) }
   }
   override stream(options: GenerateOptions<string>): AsyncIterable<StreamChunk> { return this.generate(options, this.dependencies.options()) }
+  /** Report one degraded path; reporting itself must never fail the turn. */
+  private degrade(kind: ChatDegradation['kind'], detail: unknown): void {
+    const text = detail instanceof Error ? detail.message : typeof detail === 'string' ? detail : 'unreported'
+    try {
+      this.dependencies.onDegrade?.({ kind, detail: text })
+    } catch { /* a reporter must never fail the turn */ }
+  }
   private async *generate(options: GenerateOptions<string>, connection: C): AsyncGenerator<StreamChunk> {
     const consumer = new AbortController(), bridge = this.dependencies.bridge
     const signals = [consumer.signal, options.signal, bridge?.signal, this.dependencies.signal].filter((v): v is AbortSignal => v !== undefined)
     const signal = AbortSignal.any(signals)
     let release: (() => void) | undefined
     let watchdog: ReturnType<typeof idleWatchdog> | undefined
+    let emitted = 0
     try {
       signal.throwIfAborted()
-      if (options.purpose === undefined) release = await bridge?.beginOrdinary(options.sessionId, options.model, signal)
+      if (options.purpose === undefined) {
+        // Lifecycle control is advisory. If the bridge cannot admit this request the
+        // turn still has to run, so fall back to a bare chat request.
+        try {
+          release = await bridge?.beginOrdinary(options.sessionId, options.model, signal)
+        } catch (error) {
+          // The barrier is deliberate: `continueWithoutHint` already turns it into a
+          // bare request when the operator asked for that. If it still reaches here the
+          // configuration wants the session stopped, so it must not be swallowed.
+          if (signal.aborted || (error instanceof ControlBarrierError)) throw error
+          this.degrade('control-unavailable', error)
+        }
+      }
       watchdog = idleWatchdog(signal, connection.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS, 'CHAT_IDLE')
       const streamWatchdog = watchdog
       const iterator = this.request(options, connection, streamWatchdog.signal, () => streamWatchdog.pulse())
@@ -338,8 +419,21 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
         while (true) {
           const next = await streamWatchdog.next(iterator)
           if (next.done) return
+          emitted++
           yield next.value
         }
+      } catch (error) {
+        // A truncated stream is a worse answer, not a failed turn: what already
+        // reached the caller stays valid, so close as truncated instead of retracting.
+        const aborted = options.signal?.aborted || bridge?.signal.aborted || this.dependencies.signal?.aborted
+        // Only structural / transport faults are survivable. A backend that reported an
+        // error, a refusal or an auth failure must still surface as itself.
+        const recoverable = !(error instanceof LlmError)
+          || error.code === 'MALFORMED_RESPONSE' || error.code === 'TRANSPORT' || error.code === 'TIMEOUT'
+        if (emitted === 0 || aborted || !recoverable) throw error
+        this.degrade('stream-truncated', error)
+        yield { type: 'finish', reason: { kind: 'max-tokens' } }
+        return
       } finally {
         consumer.abort()
         await iterator.return(undefined).catch(() => undefined)
@@ -363,7 +457,18 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
     let observation: HintTraceAttempt | undefined
     let dispatched = false
     try {
-      const hint = omitHint ? undefined : await abortable(Promise.resolve(this.dependencies.prepareHint?.(facts)), signal)
+      // Hint construction is advisory: a failure here must degrade to a bare chat
+      // request, never fail the turn.
+      let hint: AgentHintWire | undefined
+      if (!omitHint) {
+        try {
+          hint = await abortable(Promise.resolve(this.dependencies.prepareHint?.(facts)), signal)
+        } catch (error) {
+          if (signal.aborted) throw error
+          omitHint = true
+          this.degrade('hint-unavailable', error)
+        }
+      }
       const protocol = this.dependencies.protocol
       const body = buildBody(options, connection, protocol ? undefined : hint)
       const prepared = hint && protocol?.ordinary(hint, body)
@@ -394,7 +499,7 @@ export class ChatCompletionsAdapter<C extends ChatConnectionOptions = ChatConnec
         }
         if (!omitHint) prepared?.accept()
         if (options.purpose === undefined && !omitHint) this.dependencies.onAccepted?.(facts)
-        yield* translate(sseEvents(response, signal, activity))
+        yield* translate(sseEvents(response, signal, activity), signal, degradation => this.degrade(degradation.kind, degradation.detail))
       } finally { await response.body?.cancel().catch(() => undefined) }
     } catch (error) {
       observation?.finish(!dispatched ? (signal.aborted ? 'cancelled' : 'not-dispatched')
