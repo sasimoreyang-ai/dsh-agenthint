@@ -90,13 +90,15 @@ function requestText(blocks: readonly ContentBlock[], role: string): string {
 }
 function toChatMessage(message: GenerateOptions<string>['messages'][number]): ChatMessage | undefined {
   const role = message.role
-  if (!['system', 'developer', 'user', 'assistant', 'tool'].includes(role)) throw new LlmError('Unsupported message role', 'INVALID_REQUEST')
+  // An unknown role is one unusable message, not an unusable request.
+  if (!['system', 'developer', 'user', 'assistant', 'tool'].includes(role)) return undefined
   const blocks = typeof message.content === 'string' ? [{ type: 'text' as const, text: message.content }] : message.content
   const content = requestText(blocks, role)
   if (role === 'developer' && blocks.length > 0 && blocks.every(b => b.type === 'tool-addition' || b.type === 'tool-removal')) return undefined
   const result: ChatMessage = { role, content }
   if (role === 'tool') {
-    if (!('toolCallId' in message) || typeof message.toolCallId !== 'string' || !message.toolCallId) throw new LlmError('Tool result requires toolCallId', 'INVALID_REQUEST')
+    // A tool result without its id cannot be paired; drop it instead of the turn.
+    if (!('toolCallId' in message) || typeof message.toolCallId !== 'string' || !message.toolCallId) return undefined
     result.tool_call_id = message.toolCallId
   }
   if (role === 'assistant') {
@@ -128,13 +130,16 @@ function modelInfo(connection: ChatConnectionOptions, provider: string, model: s
 }
 function buildBody(options: GenerateOptions<string>, connection: ChatConnectionOptions, hint: AgentHintWire | undefined) {
   const info = modelInfo(connection, options.provider, options.model)
-  const effort = String(options.reasoningEffort ?? info.reasoning!.defaultEffort)
-  if (!info.reasoning!.efforts.some(e => String(e.id) === effort)) throw new LlmError(`Unsupported reasoning effort: ${effort}`, 'INVALID_REQUEST')
+  const requestedEffort = String(options.reasoningEffort ?? info.reasoning!.defaultEffort)
+  // A stale effort (saved session, changed model) falls back to the default instead of
+  // failing the request.
+  const supported = info.reasoning!.efforts.some(e => String(e.id) === requestedEffort)
+  const appliedEffort = supported ? requestedEffort : String(info.reasoning!.defaultEffort)
   const messages = options.messages.map(toChatMessage).filter((m): m is ChatMessage => m !== undefined)
   if (options.system) messages.unshift({ role: 'system', content: options.system })
   return { model: options.model, messages, stream: true, stream_options: { include_usage: true },
     max_tokens: options.maxTokens ?? info.defaultMaxTokens,
-    reasoning_effort: effort === 'off' ? 'none' : effort,
+    reasoning_effort: appliedEffort === 'off' ? 'none' : appliedEffort,
     ...options.temperature === undefined ? {} : { temperature: options.temperature },
     ...!options.stop?.length ? {} : { stop: options.stop },
     ...!options.tools?.length ? {} : { tools: options.tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.parameters } })) },
